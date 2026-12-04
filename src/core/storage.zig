@@ -78,7 +78,6 @@ pub fn Struct(comptime T: type, comptime I: type) type {
             const F = FieldType(field);
             return if (@sizeOf(F) == 0) &[_]F{} else items: {
                 const ptr: [*]const F = @ptrCast(@alignCast(storage.bytes[offsetOf(field)..].ptr));
-
                 break :items ptr[0..capacity];
             };
         }
@@ -87,7 +86,6 @@ pub fn Struct(comptime T: type, comptime I: type) type {
             const F = FieldType(field);
             return if (@sizeOf(F) == 0) &[_]F{} else items: {
                 const ptr: [*]F = @ptrCast(@alignCast(storage.bytes[offsetOf(field)..].ptr));
-
                 break :items ptr[0..capacity];
             };
         }
@@ -155,52 +153,81 @@ pub fn Tracking(comptime T: type, comptime bits: u16) type {
         pub fn valid(storage: root, index: I) bool {
             const indexer: Indexer = @fromBackingInt(index);
             const generation = storage.raw.items(.generation)[indexer.index];
-
             return (generation.active and (generation.current == indexer.generation));
         }
 
         pub fn toggle(storage: *root, index: I) I {
             var indexer: Indexer = @fromBackingInt(index);
-            var pair: [2]Generation = @splat(storage.raw.items(.generation)[indexer.index]);
+            const generation = &storage.raw.fields(.generation)[indexer.index];
 
-            const is_valid = pair[1].current == indexer.generation;
-            const generation = &pair[@intFromBool(is_valid)];
+            if (generation.current == indexer.generation) {
+                generation.active = !generation.active;
+                generation.current +%= @intFromBool(generation.active);
 
-            pair[0].current = indexer.generation;
-            generation.active = !pair[1].active and is_valid;
-            generation.current +%= @intFromBool(generation.active);
-
-            indexer.generation = generation.current;
-            storage.raw.fields(.generation)[indexer.index] = pair[1];
+                indexer.generation = generation.current;
+            }
 
             return @backingInt(indexer);
         }
 
         fn read(storage: root, index: Indexer.I) T {
             var result: T = undefined;
-            const indexer: Indexer = @fromBackingInt(index);
+            switch (@typeInfo(T)) {
+                .@"struct" => |info| inline for (info.field_names) |name| {
+                    @field(result, name) = storage.raw.items(@field(Field, name))[index];
+                },
+                .@"union" => {
+                    const tags = storage.raw.items(.tag);
+                    const data = storage.raw.items(.data)[index];
 
-            inline for (@typeInfo(T).@"struct".field_names) |name| {
-                @field(result, name) = storage.raw.items(@field(Field, name))[indexer.index];
+                    result = if (Elem.Tag == void) data else switch (tags[index]) {
+                        inline else => |tag| @unionInit(
+                            T,
+                            @tagName(tag),
+                            @field(data, @tagName(tag)),
+                        ),
+                    };
+                },
+                else => unreachable,
             }
 
             return result;
         }
 
-        fn write(storage: *root, index: Indexer.I, pair: []const T, selector: u1) void {
-            inline for (@typeInfo(T).@"struct".field_names) |name| {
-                storage.raw.fields(@field(Field, name))[index] = @field(pair[selector], name);
+        fn write(storage: *root, index: Indexer.I, value: T) void {
+            switch (@typeInfo(T)) {
+                .@"struct" => |info| inline for (info.field_names) |name| {
+                    storage.raw.fields(@field(Field, name))[index] = @field(value, name);
+                },
+                .@"union" => {
+                    var data: Elem.Bare = undefined;
+                    if (Elem.Tag != void) {
+                        const tag = meta.activeTag(value);
+                        data = switch (tag) {
+                            inline else => |t| @unionInit(
+                                Elem.Bare,
+                                @tagName(t),
+                                @field(value, @tagName(t)),
+                            ),
+                        };
+
+                        storage.raw.fields(.tag)[index] = tag;
+                    } else {
+                        data = value;
+                    }
+
+                    storage.raw.fields(.data)[index] = data;
+                },
+                else => unreachable,
             }
         }
 
         pub fn insert(storage: *root, index: Indexer.I, value: T) ?I {
             const generation = storage.raw.items(.generation)[index];
-            const selector = @intFromBool(generation.active);
-
-            storage.write(index, &.{ value, storage.read(index) }, selector);
-            const pair = [_]?I{ @backingInt(Indexer{ .index = index, .generation = generation.current }), null };
-
-            return pair[selector];
+            return if (generation.active) null else write: {
+                storage.write(index, value);
+                break :write @backingInt(Indexer{ .index = index, .generation = generation.current });
+            };
         }
 
         pub inline fn change(storage: *root, index: I, value: T) void {
@@ -210,15 +237,12 @@ pub fn Tracking(comptime T: type, comptime bits: u16) type {
 
         pub fn replace(storage: *root, index: I, value: T) I {
             storage.change(index, value);
-
             return storage.toggle(index);
         }
 
         pub fn get(storage: root, index: I) ?T {
             const indexer: Indexer = @fromBackingInt(index);
-            const pair = [_]?T{ null, storage.read(indexer.index) };
-
-            return pair[@intFromBool(storage.valid(index))];
+            return if (storage.valid(index)) storage.read(indexer.index) else null;
         }
     };
 }
