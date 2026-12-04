@@ -111,6 +111,10 @@ pub fn Tracking(comptime T: type, comptime bits: u16) type {
     return struct {
         const root = @This();
 
+        fn FieldType(comptime field: Field) type {
+            return @FieldType(T, @tagName(field));
+        }
+
         const Indexer = Index(bits);
         const Storage = Struct(Elem, Indexer.I);
         const Elem = switch (@typeInfo(T)) {
@@ -145,10 +149,48 @@ pub fn Tracking(comptime T: type, comptime bits: u16) type {
             else => @compileError("TrackingStorage only supports structs and unions"),
         };
 
-        pub const Field = Storage.Field;
+        pub const Field = switch (@typeInfo(T)) {
+            .@"struct" => |info| Field: {
+                const IntTag = meta.BackingInt(Storage.Field);
+
+                var field_values: [info.field_names.len]IntTag = undefined;
+                for (info.field_names, 0..) |name, field_index| {
+                    field_values[field_index] = @backingInt(@field(Storage.Field, name));
+                }
+
+                break :Field @Enum(IntTag, .exhaustive, info.field_names, &field_values);
+            },
+            .@"union" => Field: {
+                const IntTag = meta.BackingInt(Storage.Field);
+                const field_count = if (Elem.Tag == void) 1 else 2;
+
+                var field_values: [field_count]IntTag = undefined;
+                var field_names: [field_count][]const u8 = undefined;
+
+                field_names[0] = "data";
+                if (field_count == 2) {
+                    field_names[1] = "tag";
+                }
+
+                for (field_names, 0..) |name, field_index| {
+                    field_values[field_index] = @backingInt(@field(Storage.Field, name));
+                }
+
+                break :Field @Enum(IntTag, .exhaustive, &field_names, &field_values);
+            },
+            else => @compileError("TrackingStorage only supports structs and unions"),
+        };
         pub const I = meta.BackingInt(Indexer);
 
         raw: Storage = .{},
+
+        pub inline fn items(storage: root, comptime field: Field) []const FieldType(field) {
+            return storage.raw.items(@fromBackingInt(@backingInt(field)));
+        }
+
+        pub inline fn fields(storage: *root, comptime field: Field) []FieldType(field) {
+            return storage.raw.fields(@fromBackingInt(@backingInt(field)));
+        }
 
         pub fn valid(storage: root, index: I) bool {
             const indexer: Indexer = @fromBackingInt(index);
@@ -174,13 +216,11 @@ pub fn Tracking(comptime T: type, comptime bits: u16) type {
             var result: T = undefined;
             switch (@typeInfo(T)) {
                 .@"struct" => |info| inline for (info.field_names) |name| {
-                    @field(result, name) = storage.raw.items(@field(Field, name))[index];
+                    @field(result, name) = storage.items(@field(Field, name))[index];
                 },
                 .@"union" => {
-                    const tags = storage.raw.items(.tag);
-                    const data = storage.raw.items(.data)[index];
-
-                    result = if (Elem.Tag == void) data else switch (tags[index]) {
+                    const data = storage.items(.data)[index];
+                    result = if (Elem.Tag == void) data else switch (storage.items(.tag)[index]) {
                         inline else => |tag| @unionInit(
                             T,
                             @tagName(tag),
@@ -197,10 +237,10 @@ pub fn Tracking(comptime T: type, comptime bits: u16) type {
         fn write(storage: *root, index: Indexer.I, value: T) void {
             switch (@typeInfo(T)) {
                 .@"struct" => |info| inline for (info.field_names) |name| {
-                    storage.raw.fields(@field(Field, name))[index] = @field(value, name);
+                    storage.fields(@field(Field, name))[index] = @field(value, name);
                 },
                 .@"union" => {
-                    var data: Elem.Bare = undefined;
+                    var data = value;
                     if (Elem.Tag != void) {
                         const tag = meta.activeTag(value);
                         data = switch (tag) {
@@ -211,12 +251,10 @@ pub fn Tracking(comptime T: type, comptime bits: u16) type {
                             ),
                         };
 
-                        storage.raw.fields(.tag)[index] = tag;
-                    } else {
-                        data = value;
+                        storage.fields(.tag)[index] = tag;
                     }
 
-                    storage.raw.fields(.data)[index] = data;
+                    storage.fields(.data)[index] = data;
                 },
                 else => unreachable,
             }
@@ -267,4 +305,9 @@ test "tracking" {
 
     try expect(old_invalid == storage.toggle(old_invalid));
     try expect(!storage.valid(index));
+
+    index = storage.replace(index, .{ .size = 64, .offset = 0 });
+    const range = storage.get(index).?;
+
+    std.log.warn("{}", .{range});
 }
