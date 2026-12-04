@@ -1,0 +1,246 @@
+const std = @import("std");
+
+const meta = std.meta;
+
+const assert = std.debug.assert;
+const expect = std.testing.expect;
+
+pub const Generation = packed struct(u8) {
+    active: bool,
+    current: u7 = 127,
+};
+
+pub fn Index(comptime bits: u16) type {
+    return packed struct(@Int(.unsigned, bits + 7)) {
+        pub const I = @Int(.unsigned, bits);
+
+        index: I,
+        generation: u7 = 127,
+    };
+}
+
+pub fn Struct(comptime T: type, comptime I: type) type {
+    return struct {
+        const Self = @This();
+
+        fn FieldType(comptime field: Field) type {
+            return @FieldType(T, @tagName(field));
+        }
+
+        pub const Field = meta.FieldEnum(T);
+
+        const field_attrs = @typeInfo(T).@"struct".field_attrs;
+        const field_names = @typeInfo(T).@"struct".field_names;
+        const field_types = @typeInfo(T).@"struct".field_types;
+        const field_offsets = offsets: {
+            var tmp: [field_names.len]usize = @splat(0);
+            for (1..field_names.len) |field_index| {
+                tmp[field_index] = tmp[field_index - 1] + (sizeOf(field_index - 1) * capacity);
+            }
+
+            break :offsets tmp;
+        };
+
+        const size = size: {
+            var tmp = sizeOf(0);
+            for (1..field_names.len) |field_index| {
+                tmp += sizeOf(field_index);
+            }
+
+            break :size tmp;
+        };
+        const alignment = alignment: {
+            var tmp = alignOf(0);
+            for (1..field_names.len) |field_index| {
+                tmp = @max(tmp, alignOf(field_index));
+            }
+
+            break :alignment tmp;
+        };
+
+        pub const capacity = std.math.maxInt(I) + 1;
+
+        bytes: [size * capacity]u8 align(alignment) = @splat(0),
+
+        fn offsetOf(comptime field: Field) usize {
+            return field_offsets[@backingInt(field)];
+        }
+
+        fn sizeOf(comptime field_index: usize) usize {
+            return @sizeOf(field_types[field_index]);
+        }
+
+        fn alignOf(comptime field_index: usize) usize {
+            return (field_attrs[field_index].@"align" orelse @alignOf(field_types[field_index]));
+        }
+
+        pub inline fn items(storage: Self, comptime field: Field) []const FieldType(field) {
+            const F = FieldType(field);
+            return if (@sizeOf(F) == 0) &[_]F{} else items: {
+                const ptr: [*]const F = @ptrCast(@alignCast(storage.bytes[offsetOf(field)..].ptr));
+
+                break :items ptr[0..capacity];
+            };
+        }
+
+        pub inline fn fields(storage: *Self, comptime field: Field) []FieldType(field) {
+            const F = FieldType(field);
+            return if (@sizeOf(F) == 0) &[_]F{} else items: {
+                const ptr: [*]F = @ptrCast(@alignCast(storage.bytes[offsetOf(field)..].ptr));
+
+                break :items ptr[0..capacity];
+            };
+        }
+
+        pub fn set(storage: *Self, index: I, value: T) void {
+            inline for (0..field_names.len) |field_index| {
+                storage.fields(@fromBackingInt(@intCast(field_index)))[index] = @field(value, field_names[field_index]);
+            }
+        }
+
+        pub fn get(storage: Self, index: I) T {
+            var result: T = undefined;
+            inline for (0..field_names.len) |field_index| {
+                @field(result, field_names[field_index]) = storage.items(@fromBackingInt(@intCast(field_index)))[index];
+            }
+
+            return result;
+        }
+    };
+}
+
+pub fn Tracking(comptime T: type, comptime bits: u16) type {
+    return struct {
+        const root = @This();
+
+        const Indexer = Index(bits);
+        const Storage = Struct(Elem, Indexer.I);
+        const Elem = switch (@typeInfo(T)) {
+            .@"struct" => |info| Elem: {
+                const last_field = info.field_names.len;
+                const field_count = last_field + 1;
+
+                var field_types: [field_count]type = undefined;
+                var field_names: [field_count][]const u8 = undefined;
+                var field_attrs: [field_count]std.lang.Type.Struct.FieldAttributes = undefined;
+
+                field_attrs[last_field] = .{};
+                field_types[last_field] = Generation;
+                field_names[last_field] = "generation";
+
+                for (0..last_field) |field_index| {
+                    field_attrs[field_index] = info.field_attrs[field_index];
+                    field_names[field_index] = info.field_names[field_index];
+                    field_types[field_index] = info.field_types[field_index];
+                }
+
+                break :Elem @Struct(.auto, null, &field_names, &field_types, &field_attrs);
+            },
+            .@"union" => |info| struct {
+                pub const Bare = meta.BareUnion(T);
+                pub const Tag = info.tag_type orelse void;
+
+                tag: Tag,
+                data: Bare,
+                generation: Generation,
+            },
+            else => @compileError("TrackingStorage only supports structs and unions"),
+        };
+
+        pub const Field = Storage.Field;
+        pub const I = meta.BackingInt(Indexer);
+
+        raw: Storage = .{},
+
+        pub fn valid(storage: root, index: I) bool {
+            const indexer: Indexer = @fromBackingInt(index);
+            const generation = storage.raw.items(.generation)[indexer.index];
+
+            return (generation.active and (generation.current == indexer.generation));
+        }
+
+        pub fn toggle(storage: *root, index: I) I {
+            var indexer: Indexer = @fromBackingInt(index);
+            var pair: [2]Generation = @splat(storage.raw.items(.generation)[indexer.index]);
+
+            const is_valid = pair[1].current == indexer.generation;
+            const generation = &pair[@intFromBool(is_valid)];
+
+            pair[0].current = indexer.generation;
+            generation.active = !pair[1].active and is_valid;
+            generation.current +%= @intFromBool(generation.active);
+
+            indexer.generation = generation.current;
+            storage.raw.fields(.generation)[indexer.index] = pair[1];
+
+            return @backingInt(indexer);
+        }
+
+        fn read(storage: root, index: Indexer.I) T {
+            var result: T = undefined;
+            const indexer: Indexer = @fromBackingInt(index);
+
+            inline for (@typeInfo(T).@"struct".field_names) |name| {
+                @field(result, name) = storage.raw.items(@field(Field, name))[indexer.index];
+            }
+
+            return result;
+        }
+
+        fn write(storage: *root, index: Indexer.I, pair: []const T, selector: u1) void {
+            inline for (@typeInfo(T).@"struct".field_names) |name| {
+                storage.raw.fields(@field(Field, name))[index] = @field(pair[selector], name);
+            }
+        }
+
+        pub fn insert(storage: *root, index: Indexer.I, value: T) ?I {
+            const generation = storage.raw.items(.generation)[index];
+            const selector = @intFromBool(generation.active);
+
+            storage.write(index, &.{ value, storage.read(index) }, selector);
+            const pair = [_]?I{ @backingInt(Indexer{ .index = index, .generation = generation.current }), null };
+
+            return pair[selector];
+        }
+
+        pub inline fn change(storage: *root, index: I, value: T) void {
+            const indexer: Indexer = @fromBackingInt(index);
+            _ = storage.insert(indexer.index, value);
+        }
+
+        pub fn replace(storage: *root, index: I, value: T) I {
+            storage.change(index, value);
+
+            return storage.toggle(index);
+        }
+
+        pub fn get(storage: root, index: I) ?T {
+            const indexer: Indexer = @fromBackingInt(index);
+            const pair = [_]?T{ null, storage.read(indexer.index) };
+
+            return pair[@intFromBool(storage.valid(index))];
+        }
+    };
+}
+
+test "tracking" {
+    const Range = struct { size: u32, offset: u32 };
+    const Storage = Tracking(Range, 6);
+
+    var storage = Storage{};
+    var index = storage.insert(0, .{ .size = 0, .offset = 0 }).?;
+    try expect(!storage.valid(index));
+
+    const old_invalid = index;
+    index = storage.toggle(index);
+    try expect(storage.valid(index));
+
+    try expect(old_invalid == storage.toggle(old_invalid));
+    try expect(storage.valid(index));
+
+    try expect(index == storage.toggle(index));
+    try expect(!storage.valid(index));
+
+    try expect(old_invalid == storage.toggle(old_invalid));
+    try expect(!storage.valid(index));
+}
