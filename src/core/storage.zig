@@ -98,7 +98,7 @@ pub fn Struct(comptime T: type, comptime I: type) type {
 
 pub fn Tracking(comptime T: type, comptime bits: u16) type {
     return struct {
-        const root = @This();
+        const Self = @This();
 
         const Storage = Struct(Elem, @Int(.unsigned, bits));
         const Generation = packed struct(u8) { current: u7, active: bool };
@@ -143,17 +143,17 @@ pub fn Tracking(comptime T: type, comptime bits: u16) type {
 
         raw: Storage = .{},
 
-        fn generationOf(storage: root, index: Storage.Index) Generation {
+        fn generationOf(storage: Self, index: Storage.Index) Generation {
             return storage.raw.items(.generation)[index];
         }
 
-        pub fn valid(storage: root, index: Index) bool {
+        pub fn valid(storage: Self, index: Index) bool {
             const indexer: Indexer = @fromBackingInt(index);
             const generation = storage.generationOf(indexer.index);
             return (generation.active and (generation.current == indexer.generation));
         }
 
-        pub fn toggle(storage: *root, index: Index) Index {
+        pub fn toggle(storage: *Self, index: Index) Index {
             var indexer: Indexer = @fromBackingInt(index);
             const generation = &storage.raw.fields(.generation)[indexer.index];
 
@@ -167,7 +167,7 @@ pub fn Tracking(comptime T: type, comptime bits: u16) type {
             return @backingInt(indexer);
         }
 
-        fn valueOf(storage: root, index: Storage.Index) T {
+        fn valueOf(storage: Self, index: Storage.Index) T {
             var result: T = undefined;
             switch (@typeInfo(T)) {
                 .@"struct" => |info| inline for (info.field_names) |name| {
@@ -189,7 +189,7 @@ pub fn Tracking(comptime T: type, comptime bits: u16) type {
             return result;
         }
 
-        fn assignAt(storage: *root, index: Storage.Index, value: T) void {
+        fn assignAt(storage: *Self, index: Storage.Index, value: T) void {
             switch (@typeInfo(T)) {
                 .@"struct" => |info| inline for (info.field_names) |name| {
                     storage.raw.fields(@field(Storage.Field, name))[index] = @field(value, name);
@@ -211,27 +211,20 @@ pub fn Tracking(comptime T: type, comptime bits: u16) type {
             }
         }
 
-        pub fn insert(storage: *root, index: Storage.Index, value: T) ?Index {
+        pub fn insert(storage: *Self, index: Storage.Index, value: T) Index {
             const generation = storage.generationOf(index);
-            return if (generation.active) null else assign: {
-                storage.assignAt(index, value);
-                break :assign @backingInt(Indexer{ .index = index, .generation = generation.current });
-            };
+            storage.assignAt(index, value);
+            return @backingInt(Indexer{ .index = index, .generation = generation.current });
         }
 
-        pub inline fn change(storage: *root, index: Index, value: T) void {
+        pub inline fn change(storage: *Self, index: Index, value: T) void {
             const indexer: Indexer = @fromBackingInt(index);
-            _ = storage.insert(indexer.index, value);
+            assert(index == storage.insert(indexer.index, value));
         }
 
-        pub fn replace(storage: *root, index: Index, value: T) Index {
-            storage.change(index, value);
-            return storage.toggle(index);
-        }
-
-        pub fn get(storage: root, index: Index) ?T {
+        pub fn get(storage: Self, index: Index) T {
             const indexer: Indexer = @fromBackingInt(index);
-            return if (storage.valid(index)) storage.valueOf(indexer.index) else null;
+            return storage.valueOf(indexer.index);
         }
     };
 }
