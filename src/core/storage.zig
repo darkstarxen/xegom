@@ -1,5 +1,6 @@
 const std = @import("std");
 
+const fmt = std.fmt;
 const math = std.math;
 const meta = std.meta;
 
@@ -100,42 +101,44 @@ pub fn Tracking(comptime T: type, comptime bits: u16) type {
     return struct {
         const Self = @This();
 
-        const Storage = Struct(Elem, @Int(.unsigned, bits));
+        fn FieldType(comptime field: Field) type {
+            return @FieldType(T, @tagName(field));
+        }
+
+        const Storage = Struct(Item, @Int(.unsigned, bits));
         const Generation = packed struct(u8) { current: u7, active: bool };
         const Indexer = packed struct(Index) { generation: u7, index: Storage.Index };
 
-        const Elem = switch (@typeInfo(T)) {
-            .@"struct" => |info| Elem: {
-                const last_field = info.field_names.len;
-                const field_count = last_field + 1;
+        const Item = Item: {
+            if (@hasField(T, generation_field_name)) @compileError(fmt.comptimePrint(
+                "'{}' has field '{}' that TrackingStorage does not support.",
+                .{ T, generation_field_name },
+            ));
 
-                var field_types: [field_count]type = undefined;
-                var field_names: [field_count][]const u8 = undefined;
-                var field_attrs: [field_count]std.lang.Type.Struct.FieldAttributes = undefined;
+            const last_field = info.field_names.len;
+            const field_count = last_field + 1;
 
-                field_attrs[last_field] = .{};
-                field_types[last_field] = Generation;
-                field_names[last_field] = "generation";
+            var field_types: [field_count]type = undefined;
+            var field_names: [field_count][]const u8 = undefined;
+            var field_attrs: [field_count]std.lang.Type.Struct.FieldAttributes = undefined;
 
-                for (0..last_field) |i| {
-                    field_attrs[i] = info.field_attrs[i];
-                    field_names[i] = info.field_names[i];
-                    field_types[i] = info.field_types[i];
-                }
+            field_attrs[last_field] = .{};
+            field_types[last_field] = Generation;
+            field_names[last_field] = generation_field_name;
 
-                break :Elem @Struct(.auto, null, &field_names, &field_types, &field_attrs);
-            },
-            .@"union" => |info| struct {
-                pub const Bare = meta.BareUnion(T);
-                pub const Tag = info.tag_type orelse void;
+            for (0..last_field) |i| {
+                field_attrs[i] = info.field_attrs[i];
+                field_names[i] = info.field_names[i];
+                field_types[i] = info.field_types[i];
+            }
 
-                tag: Tag,
-                data: Bare,
-                generation: Generation,
-            },
-            else => @compileError("TrackingStorage only supports structs and unions"),
+            break :Item @Struct(.auto, null, &field_names, &field_types, &field_attrs);
         };
 
+        const info = @typeInfo(T).@"struct";
+        const generation_field_name = fmt.comptimePrint("generation_{}_{}", .{ @typeName(T), @sizeOf(T) });
+
+        pub const Field = meta.FieldEnum(T);
         pub const Index = @Int(.unsigned, bits + 7);
 
         pub const capacity = Storage.capacity;
@@ -143,19 +146,34 @@ pub fn Tracking(comptime T: type, comptime bits: u16) type {
 
         raw: Storage = .{},
 
-        fn generationOf(storage: Self, index: Storage.Index) Generation {
-            return storage.raw.items(.generation)[index];
+        pub inline fn items(storage: Self, comptime field: Field) []const FieldType(field) {
+            return storage.raw.items(@field(Storage.Field, @tagName(field)));
+        }
+
+        pub inline fn fields(storage: Self, comptime field: Field) []FieldType(field) {
+            return storage.raw.fields(@field(Storage.Field, @tagName(field)));
+        }
+
+        inline fn generationOf(storage: Self, index: Storage.Index) Generation {
+            return storage.raw.items(@field(Storage.Field, generation_field_name))[index];
+        }
+
+        pub fn active(storage: Self, index: Index) bool {
+            const indexer: Indexer = @fromBackingInt(index);
+            return storage.generationOf(indexer.index).active;
         }
 
         pub fn valid(storage: Self, index: Index) bool {
             const indexer: Indexer = @fromBackingInt(index);
-            const generation = storage.generationOf(indexer.index);
-            return (generation.active and (generation.current == indexer.generation));
+            return (storage.generationOf(indexer.index).current == indexer.generation);
         }
 
         pub fn toggle(storage: *Self, index: Index) Index {
             var indexer: Indexer = @fromBackingInt(index);
-            const generation = &storage.raw.fields(.generation)[indexer.index];
+            const generation = &storage.raw.fields(@field(
+                Storage.Field,
+                generation_field_name,
+            ))[indexer.index];
 
             if (generation.current == indexer.generation) {
                 generation.active = !generation.active;
@@ -167,47 +185,18 @@ pub fn Tracking(comptime T: type, comptime bits: u16) type {
             return @backingInt(indexer);
         }
 
-        fn valueOf(storage: Self, index: Storage.Index) T {
+        inline fn valueOf(storage: Self, index: Storage.Index) T {
             var result: T = undefined;
-            switch (@typeInfo(T)) {
-                .@"struct" => |info| inline for (info.field_names) |name| {
-                    @field(result, name) = storage.raw.items(@field(Storage.Field, name))[index];
-                },
-                .@"union" => {
-                    const data = storage.raw.items(.data)[index];
-                    result = if (Elem.Tag == void) data else switch (storage.raw.items(.tag)[index]) {
-                        inline else => |tag| @unionInit(
-                            T,
-                            @tagName(tag),
-                            @field(data, @tagName(tag)),
-                        ),
-                    };
-                },
-                else => unreachable,
+            inline for (info.field_names) |name| {
+                @field(result, name) = storage.items(@field(Field, name))[index];
             }
 
             return result;
         }
 
-        fn assignAt(storage: *Self, index: Storage.Index, value: T) void {
-            switch (@typeInfo(T)) {
-                .@"struct" => |info| inline for (info.field_names) |name| {
-                    storage.raw.fields(@field(Storage.Field, name))[index] = @field(value, name);
-                },
-                .@"union" => {
-                    storage.raw.fields(.data)[index] = if (Elem.Tag == void) value else data: {
-                        const tag = meta.activeTag(value);
-                        storage.raw.fields(.tag)[index] = tag;
-                        break :data switch (tag) {
-                            inline else => |t| @unionInit(
-                                Elem.Bare,
-                                @tagName(t),
-                                @field(value, @tagName(t)),
-                            ),
-                        };
-                    };
-                },
-                else => unreachable,
+        inline fn assignAt(storage: *Self, index: Storage.Index, value: T) void {
+            inline for (info.field_names) |name| {
+                storage.fields(@field(Field, name))[index] = @field(value, name);
             }
         }
 
