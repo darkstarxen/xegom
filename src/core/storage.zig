@@ -4,6 +4,8 @@ const fmt = std.fmt;
 const math = std.math;
 const meta = std.meta;
 
+const Allocator = std.mem.Allocator;
+
 const assert = std.debug.assert;
 const expect = std.testing.expect;
 
@@ -146,12 +148,14 @@ pub fn Tracking(comptime T: type, comptime bits: u16) type {
 
         raw: Storage = .{},
 
-        pub inline fn items(storage: Self, comptime field: Field) []const FieldType(field) {
-            return storage.raw.items(@field(Storage.Field, @tagName(field)));
+        pub inline fn item(storage: Self, comptime field: Field, index: Index) FieldType(field) {
+            const indexer: Indexer = @fromBackingInt(index);
+            return storage.raw.items(@field(Storage.Field, @tagName(field)))[indexer.index];
         }
 
-        pub inline fn fields(storage: Self, comptime field: Field) []FieldType(field) {
-            return storage.raw.fields(@field(Storage.Field, @tagName(field)));
+        pub inline fn assign(storage: Self, comptime field: Field, index: Index, value: FieldType(field)) void {
+            const indexer: Indexer = @fromBackingInt(index);
+            storage.raw.fields(@field(Storage.Field, @tagName(field)))[indexer.index] = value;
         }
 
         inline fn generationOf(storage: Self, index: Storage.Index) Generation {
@@ -188,7 +192,7 @@ pub fn Tracking(comptime T: type, comptime bits: u16) type {
         inline fn valueOf(storage: Self, index: Storage.Index) T {
             var result: T = undefined;
             inline for (info.field_names) |name| {
-                @field(result, name) = storage.items(@field(Field, name))[index];
+                @field(result, name) = storage.raw.items(@field(Storage.Field, name))[index];
             }
 
             return result;
@@ -196,7 +200,7 @@ pub fn Tracking(comptime T: type, comptime bits: u16) type {
 
         inline fn assignAt(storage: *Self, index: Storage.Index, value: T) void {
             inline for (info.field_names) |name| {
-                storage.fields(@field(Field, name))[index] = @field(value, name);
+                storage.raw.fields(@field(Field, name))[index] = @field(value, name);
             }
         }
 
