@@ -189,37 +189,42 @@ pub fn Tracking(comptime T: type, comptime bits: u16) type {
             break :Item @Struct(.auto, null, &field_names, &field_types, &field_attrs);
         };
 
-        const info = @typeInfo(T).@"struct";
-        const generation_field_name = fmt.comptimePrint("generation_{}_{}", .{ @typeName(T), @sizeOf(T) });
-
         pub const Field = meta.FieldEnum(T);
         pub const Index = @Int(.unsigned, bits + 7);
+
+        const info = switch (@typeInfo(T)) {
+            .@"struct" => |tmp| tmp,
+            else => @compileError("TrackingStorage only supports structs."),
+        };
+        const generation_field_name = fmt.comptimePrint("generation_{}_{}", .{ T, @sizeOf(T) });
 
         pub const capacity = Storage.capacity;
         pub const max_index = math.maxInt(Index);
 
         raw: Storage = .{},
 
-        pub inline fn item(storage: Self, comptime field: Field, index: Index) FieldType(field) {
+        inline fn indexOf(index: Index) Storage.Index {
             const indexer: Indexer = @fromBackingInt(index);
-            return storage.raw.items(@field(Storage.Field, @tagName(field)))[indexer.index];
+            return indexer.index;
         }
 
-        pub inline fn assign(storage: Self, comptime field: Field, index: Index, value: FieldType(field)) void {
-            const indexer: Indexer = @fromBackingInt(index);
-            storage.raw.fields(@field(Storage.Field, @tagName(field)))[indexer.index] = value;
+        pub inline fn item(storage: Self, comptime field: Field, index: Index) FieldType(field) {
+            return storage.raw.items(@field(Storage.Field, @tagName(field)))[indexOf(index)];
+        }
+
+        pub inline fn assign(storage: *Self, comptime field: Field, index: Index, value: FieldType(field)) void {
+            storage.raw.fields(@field(Storage.Field, @tagName(field)))[indexOf(index)] = value;
         }
 
         inline fn generationOf(storage: Self, index: Storage.Index) Generation {
             return storage.raw.items(@field(Storage.Field, generation_field_name))[index];
         }
 
-        pub fn active(storage: Self, index: Index) bool {
-            const indexer: Indexer = @fromBackingInt(index);
-            return storage.generationOf(indexer.index).active;
+        pub inline fn active(storage: Self, index: Index) bool {
+            return storage.generationOf(indexOf(index)).active;
         }
 
-        pub fn valid(storage: Self, index: Index) bool {
+        pub inline fn valid(storage: Self, index: Index) bool {
             const indexer: Indexer = @fromBackingInt(index);
             return (storage.generationOf(indexer.index).current == indexer.generation);
         }
@@ -252,24 +257,81 @@ pub fn Tracking(comptime T: type, comptime bits: u16) type {
 
         inline fn assignAt(storage: *Self, index: Storage.Index, value: T) void {
             inline for (info.field_names) |name| {
-                storage.raw.fields(@field(Field, name))[index] = @field(value, name);
+                storage.raw.fields(@field(Storage.Field, name))[index] = @field(value, name);
             }
         }
 
         pub fn insert(storage: *Self, index: Storage.Index, value: T) Index {
-            const generation = storage.generationOf(index);
             storage.assignAt(index, value);
-            return @backingInt(Indexer{ .index = index, .generation = generation.current });
-        }
-
-        pub inline fn change(storage: *Self, index: Index, value: T) void {
-            const indexer: Indexer = @fromBackingInt(index);
-            assert(index == storage.insert(indexer.index, value));
+            return @backingInt(Indexer{ .index = index, .generation = storage.generationOf(index).current });
         }
 
         pub fn get(storage: Self, index: Index) T {
-            const indexer: Indexer = @fromBackingInt(index);
-            return storage.valueOf(indexer.index);
+            return storage.valueOf(indexOf(index));
+        }
+
+        pub inline fn set(storage: *Self, index: Index, value: T) void {
+            assert(index == storage.insert(indexOf(index), value));
         }
     };
+}
+
+test Tracking {
+    const Memory = struct { handle: u32, size: u64, offset: u64 };
+    const Storage = Tracking(Memory, 6);
+
+    try expect(Storage.capacity == 64);
+    try expect(Storage.max_index == math.maxInt(@Int(.unsigned, 13)));
+
+    var storage = Storage{};
+    const m1_inactive = storage.insert(0, .{ .handle = 1, .size = 4, .offset = 8 });
+
+    try expect(storage.valid(m1_inactive));
+    try expect(!storage.active(m1_inactive));
+
+    const m1_active = storage.toggle(m1_inactive);
+    try expect(m1_inactive != m1_active);
+    try expect(storage.valid(m1_active));
+    try expect(storage.active(m1_active));
+    try expect(!storage.valid(m1_inactive));
+
+    try expect(m1_active == storage.toggle(m1_active));
+
+    const m1 = storage.toggle(m1_active);
+    try expect(storage.item(.handle, m1) == 1);
+    try expect(storage.item(.size, m1) == 4);
+    try expect(storage.item(.offset, m1) == 8);
+
+    const m1_metadata = storage.get(m1);
+    try expect(m1_metadata.handle == 1);
+    try expect(m1_metadata.size == 4);
+    try expect(m1_metadata.offset == 8);
+
+    storage.assign(.handle, m1, 3);
+    storage.assign(.size, m1, 32);
+    storage.assign(.offset, m1, 64);
+
+    try expect(storage.item(.handle, m1) == 3);
+    try expect(storage.item(.size, m1) == 32);
+    try expect(storage.item(.offset, m1) == 64);
+
+    const m2 = storage.insert(32, .{ .handle = 23, .size = 512, .offset = 1024 });
+    const m3 = storage.insert(54, .{ .handle = 89, .size = 2048, .offset = 10240 });
+
+    try expect(storage.item(.handle, m1) == 3);
+    try expect(storage.item(.size, m1) == 32);
+    try expect(storage.item(.offset, m1) == 64);
+
+    try expect(storage.item(.handle, m2) == 23);
+    try expect(storage.item(.size, m2) == 512);
+    try expect(storage.item(.offset, m2) == 1024);
+
+    try expect(storage.item(.handle, m3) == 89);
+    try expect(storage.item(.size, m3) == 2048);
+    try expect(storage.item(.offset, m3) == 10240);
+
+    storage.set(m3, .{ .handle = 49, .size = 128, .offset = 32 });
+    try expect(storage.item(.handle, m3) == 49);
+    try expect(storage.item(.size, m3) == 128);
+    try expect(storage.item(.offset, m3) == 32);
 }
