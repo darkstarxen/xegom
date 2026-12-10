@@ -1,10 +1,11 @@
 const std = @import("std");
 
 const fmt = std.fmt;
+const mem = std.mem;
 const math = std.math;
 const meta = std.meta;
 
-const Allocator = std.mem.Allocator;
+const Allocator = mem.Allocator;
 
 const assert = std.debug.assert;
 const expect = std.testing.expect;
@@ -20,11 +21,12 @@ pub fn Struct(comptime T: type, comptime I: type) type {
         pub const Index = I;
         pub const Field = meta.FieldEnum(T);
 
-        const field_attrs = @typeInfo(T).@"struct".field_attrs;
-        const field_names = @typeInfo(T).@"struct".field_names;
-        const field_types = @typeInfo(T).@"struct".field_types;
-        const field_offsets = offsets: {
-            var tmp: [field_names.len]usize = @splat(0);
+        const info = switch (@typeInfo(T)) {
+            .@"struct" => |tmp| tmp,
+            else => @compileError("StructStorage only supports structs."),
+        };
+        const offsets = offsets: {
+            var tmp: [info.field_names.len]usize = @splat(0);
             for (1..tmp.len) |i| {
                 tmp[i] = tmp[i - 1] + (sizeOf(i - 1) * capacity);
             }
@@ -32,44 +34,42 @@ pub fn Struct(comptime T: type, comptime I: type) type {
             break :offsets tmp;
         };
 
-        const size = size: {
+        pub const capacity = math.maxInt(Index) + 1;
+        pub const size = size: {
             var tmp = sizeOf(0);
-            for (1..field_names.len) |i| {
+            for (1..info.field_names.len) |i| {
                 tmp += sizeOf(i);
             }
 
             break :size tmp;
         };
-        const alignment = alignment: {
+        pub const alignment = alignment: {
             var tmp = alignOf(0);
-            for (1..field_names.len) |i| {
+            for (1..info.field_names.len) |i| {
                 tmp = @max(tmp, alignOf(i));
             }
 
             break :alignment tmp;
         };
 
-        pub const capacity = max_index + 1;
-        pub const max_index = math.maxInt(Index);
-
         bytes: [size * capacity]u8 align(alignment) = @splat(0),
 
         fn offsetOf(comptime field: Field) usize {
-            return field_offsets[@backingInt(field)];
+            return offsets[@backingInt(field)];
         }
 
         fn sizeOf(comptime field_index: usize) usize {
-            return @sizeOf(field_types[field_index]);
+            return @sizeOf(info.field_types[field_index]);
         }
 
         fn alignOf(comptime field_index: usize) usize {
-            return (field_attrs[field_index].@"align" orelse @alignOf(field_types[field_index]));
+            return (info.field_attrs[field_index].@"align" orelse @alignOf(info.field_types[field_index]));
         }
 
         pub inline fn items(storage: Self, comptime field: Field) []const FieldType(field) {
             const F = FieldType(field);
             return if (@sizeOf(F) == 0) &[_]F{} else items: {
-                const ptr: [*]const F = @ptrCast(@alignCast(storage.bytes[offsetOf(field)..].ptr));
+                const ptr: [*]const F = @ptrCast(@alignCast(&storage.bytes[comptime offsetOf(field)]));
                 break :items ptr[0..capacity];
             };
         }
@@ -77,26 +77,78 @@ pub fn Struct(comptime T: type, comptime I: type) type {
         pub inline fn fields(storage: *Self, comptime field: Field) []FieldType(field) {
             const F = FieldType(field);
             return if (@sizeOf(F) == 0) &[_]F{} else fields: {
-                const ptr: [*]F = @ptrCast(@alignCast(storage.bytes[offsetOf(field)..].ptr));
+                const ptr: [*]F = @ptrCast(@alignCast(&storage.bytes[comptime offsetOf(field)]));
                 break :fields ptr[0..capacity];
             };
         }
 
         pub fn get(storage: Self, index: Index) T {
             var result: T = undefined;
-            inline for (field_names, 0..) |name, i| {
-                @field(result, name) = storage.items(@fromBackingInt(@intCast(i)))[index];
+            inline for (info.field_names) |name| {
+                @field(result, name) = storage.items(@field(Field, name))[index];
             }
 
             return result;
         }
 
         pub fn set(storage: *Self, index: Index, value: T) void {
-            inline for (field_names, 0..) |name, i| {
-                storage.fields(@fromBackingInt(@intCast(i)))[index] = @field(value, name);
+            inline for (info.field_names) |name| {
+                storage.fields(@field(Field, name))[index] = @field(value, name);
             }
         }
     };
+}
+
+test Struct {
+    const Persion = struct { id: u32, name: []const u8 };
+    const Storage = Struct(Persion, u6);
+
+    const size = @sizeOf(Persion) - (@sizeOf(usize) - 4);
+
+    try expect(Storage.size == size);
+    try expect(Storage.capacity == 64);
+    try expect(Storage.alignment == @alignOf(Persion));
+
+    var storage = Storage{};
+    try expect(storage.bytes.len == (size * Storage.capacity));
+
+    for (storage.items(.id), storage.items(.name)) |id, name| {
+        try expect(id == 0);
+        try expect(name.len == 0);
+    }
+
+    storage.fields(.id)[32] = 23;
+    storage.fields(.name)[32] = "p23";
+    storage.set(0, .{ .id = 1, .name = "p1" });
+    storage.set(54, .{ .id = 89, .name = "p89" });
+
+    for (storage.items(.id), storage.items(.name), 0..) |id, name, i| {
+        if (i == 0) {
+            try expect(id == 1);
+            try expect(mem.eql(u8, name, "p1"));
+        } else if (i == 32) {
+            try expect(id == 23);
+            try expect(mem.eql(u8, name, "p23"));
+        } else if (i == 54) {
+            try expect(id == 89);
+            try expect(mem.eql(u8, name, "p89"));
+        } else {
+            try expect(id == 0);
+            try expect(name.len == 0);
+        }
+    }
+
+    var persion = storage.get(0);
+    try expect(persion.id == 1);
+    try expect(mem.eql(u8, persion.name, "p1"));
+
+    persion = storage.get(32);
+    try expect(persion.id == 23);
+    try expect(mem.eql(u8, persion.name, "p23"));
+
+    persion = storage.get(54);
+    try expect(persion.id == 89);
+    try expect(mem.eql(u8, persion.name, "p89"));
 }
 
 pub fn Tracking(comptime T: type, comptime bits: u16) type {
