@@ -335,3 +335,193 @@ test Tracking {
     try expect(storage.item(.size, m3) == 128);
     try expect(storage.item(.offset, m3) == 32);
 }
+
+pub fn Pool(comptime T: type, comptime bits: u16) type {
+    return struct {
+        const Self = @This();
+
+        const Storage = Tracking(struct { item: Item }, bits);
+        const Indexer = packed struct(u32) {
+            index: Storage.Index,
+            storage: @Int(.unsigned, 32 - (bits + 7)),
+
+            inline fn optionalIndex(indexer: @This()) OptionalIndex {
+                return @fromBackingInt(@backingInt(indexer));
+            }
+        };
+
+        const OptionalIndex = enum(u32) {
+            none = math.maxInt(u32),
+            _,
+
+            inline fn indexer(optional_index: @This()) Indexer {
+                return @fromBackingInt(@backingInt(optional_index));
+            }
+        };
+
+        const Item = union(enum) {
+            unused: struct { node: List.SingleNode },
+            used: struct { data: T, node: List.DoubleNode },
+        };
+        const List = packed struct(u64) {
+            const SingleNode = packed struct(u32) { next: OptionalIndex };
+            const DoubleNode = packed struct(u64) { prev: OptionalIndex, next: OptionalIndex };
+
+            const empty = List{ .used = .none, .unused = .none };
+
+            used: OptionalIndex,
+            unused: OptionalIndex,
+        };
+
+        pub const min_capacity = Storage.capacity;
+        pub const empty = Self{ .list = .empty, .storage = .empty };
+
+        list: List,
+        storage: std.ArrayList(*Storage),
+
+        pub fn deinit(pool: *Self, allocator: Allocator) void {
+            defer pool.storage.deinit(allocator);
+            for (pool.storage.items) |storage| allocator.destroy(storage);
+        }
+
+        pub fn grow(pool: *Self, allocator: Allocator) !void {
+            if (pool.storage.items.len == OptionalIndex.none.indexer().storage)
+                return error.OutOfMemory;
+
+            const storage = try allocator.create(Storage);
+            errdefer allocator.destroy(storage);
+
+            var indexer = Indexer{
+                .index = undefined,
+                .storage = @intCast(pool.storage.items.len),
+            };
+            try pool.storage.insert(allocator, indexer.storage, storage);
+
+            storage.* = .{};
+            for (0..Storage.capacity) |i| {
+                indexer.index = storage.insert(@intCast(i), .{
+                    .item = .{
+                        .unused = .{ .node = .{ .next = pool.list.unused } },
+                    },
+                });
+                pool.list.unused = indexer.optionalIndex();
+            }
+        }
+
+        pub fn get(pool: Self, index: u32) ?T {
+            const indexer: Indexer = @fromBackingInt(index);
+            const storage = pool.storage.items[indexer.storage];
+            return if (storage.valid(indexer.index) and storage.active(indexer.index)) storage.get(indexer.index).item.used.data else null;
+        }
+
+        pub fn set(pool: *Self, index: u32, value: T) !void {
+            const indexer: Indexer = @fromBackingInt(index);
+            const storage = pool.storage.items[indexer.storage];
+            if (storage.valid(indexer.index) and storage.active(indexer.index)) {
+                var item = storage.item(.item, indexer.index);
+                item.used.data = value;
+
+                storage.assign(.item, indexer.index, item);
+            } else return error.IndexOutOfBound;
+        }
+
+        pub fn append(pool: *Self, allocator: Allocator, value: T) !u32 {
+            if (pool.list.unused == .none) try pool.grow(allocator);
+
+            var unused = pool.list.unused.indexer();
+            const storage = pool.storage.items[unused.storage];
+
+            assert(!storage.active(unused.index));
+            pool.list.unused = storage.item(.item, unused.index).unused.node.next;
+
+            unused.index = storage.toggle(unused.index);
+            assert(storage.active(unused.index));
+
+            var item = Item{
+                .used = .{
+                    .data = value,
+                    .node = .{ .prev = pool.list.used, .next = .none },
+                },
+            };
+            storage.assign(.item, unused.index, item);
+
+            pool.list.used = unused.optionalIndex();
+            if (item.used.node.prev != .none) {
+                const indexer = item.used.node.prev.indexer();
+                const s = pool.storage.items[indexer.storage];
+
+                item = s.item(.item, indexer.index);
+                assert(item.used.node.next == .none);
+
+                item.used.node.next = unused.optionalIndex();
+                s.assign(.item, indexer.index, item);
+            }
+
+            return @backingInt(unused);
+        }
+
+        pub fn remove(pool: *Self, index: u32) void {
+            var indexer: Indexer = @fromBackingInt(index);
+            const storage = pool.storage.items[indexer.storage];
+            if (storage.valid(indexer.index) and storage.active(indexer.index)) {
+                indexer.index = storage.toggle(indexer.index);
+
+                var item: Item = storage.item(.item, indexer.index);
+                storage.assign(.item, indexer.index, .{
+                    .unused = .{ .node = .{ .next = pool.list.unused } },
+                });
+
+                const node = item.used.node;
+                if (node.prev != .none) {
+                    const prev = node.prev.indexer();
+                    const s = pool.storage.items[prev.storage];
+
+                    item = s.item(.item, prev.index);
+                    assert(index == @backingInt(item.used.node.next));
+
+                    item.used.node.next = node.next;
+                    s.assign(.item, prev.index, item);
+                }
+
+                if (node.next != .none) {
+                    const next = node.next.indexer();
+                    const s = pool.storage.items[next.storage];
+
+                    item = s.item(.item, next.index);
+                    assert(index == @backingInt(item.used.node.prev));
+
+                    item.used.node.prev = node.prev;
+                    s.assign(.item, next.index, item);
+                } else {
+                    pool.list.used = node.prev;
+                }
+            }
+        }
+    };
+}
+
+test Pool {
+    const Memory = struct { handle: u32, size: u64, offset: u64 };
+    const MemoryPool = Pool(Memory, 6);
+
+    const gpa = std.testing.allocator;
+    var pool = MemoryPool.empty;
+    defer pool.deinit(gpa);
+
+    const m1 = try pool.append(gpa, .{ .handle = 0, .offset = 0, .size = 8 });
+    var memory = pool.get(m1).?;
+
+    try expect(memory.handle == 0);
+    try expect(memory.offset == 0);
+    try expect(memory.size == 8);
+
+    try pool.set(m1, .{ .handle = 1, .offset = 8, .size = 8 });
+    memory = pool.get(m1).?;
+
+    try expect(memory.handle == 1);
+    try expect(memory.offset == 8);
+    try expect(memory.size == 8);
+
+    pool.remove(m1);
+    try expect(pool.get(m1) == null);
+}
