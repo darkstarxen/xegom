@@ -22,34 +22,34 @@ pub fn Struct(comptime T: type, comptime I: type) type {
         pub const Field = meta.FieldEnum(T);
 
         const info = switch (@typeInfo(T)) {
-            .@"struct" => |tmp| tmp,
+            .@"struct" => |struct_info| struct_info,
             else => @compileError("StructStorage only supports structs."),
         };
         const offsets = offsets: {
-            var tmp: [info.field_names.len]usize = @splat(0);
-            for (1..tmp.len) |i| {
-                tmp[i] = tmp[i - 1] + (sizeOf(i - 1) * capacity);
+            var field_offsets: [info.field_names.len]usize = @splat(0);
+            for (1..field_offsets.len) |i| {
+                field_offsets[i] = field_offsets[i - 1] + (sizeOf(i - 1) * capacity);
             }
 
-            break :offsets tmp;
+            break :offsets field_offsets;
         };
 
         pub const capacity = math.maxInt(Index) + 1;
         pub const size = size: {
-            var tmp = sizeOf(0);
+            var struct_size = sizeOf(0);
             for (1..info.field_names.len) |i| {
-                tmp += sizeOf(i);
+                struct_size += sizeOf(i);
             }
 
-            break :size tmp;
+            break :size struct_size;
         };
         pub const alignment = alignment: {
-            var tmp = alignOf(0);
+            var struct_max_alignment = alignOf(0);
             for (1..info.field_names.len) |i| {
-                tmp = @max(tmp, alignOf(i));
+                struct_max_alignment = @max(struct_max_alignment, alignOf(i));
             }
 
-            break :alignment tmp;
+            break :alignment struct_max_alignment;
         };
 
         bytes: [size * capacity]u8 align(alignment) = @splat(0),
@@ -66,18 +66,30 @@ pub fn Struct(comptime T: type, comptime I: type) type {
             return (info.field_attrs[field_index].@"align" orelse @alignOf(info.field_types[field_index]));
         }
 
+        pub inline fn item(storage: Self, comptime field: Field, index: Index) FieldType(field) {
+            return storage.items(field)[index];
+        }
+
         pub inline fn items(storage: Self, comptime field: Field) []const FieldType(field) {
             const F = FieldType(field);
             return if (@sizeOf(F) == 0) &[_]F{} else items: {
-                const ptr: [*]const F = @ptrCast(@alignCast(&storage.bytes[comptime offsetOf(field)]));
+                const ptr: [*]const F = @ptrCast(@alignCast(&storage.bytes[offsetOf(field)]));
                 break :items ptr[0..capacity];
             };
+        }
+
+        pub inline fn ptrOf(storage: *Self, comptime field: Field, index: Index) *FieldType(field) {
+            return &storage.fields(field)[index];
+        }
+
+        pub inline fn assign(storage: *Self, comptime field: Field, index: Index, value: FieldType(field)) void {
+            storage.fields(field)[index] = value;
         }
 
         pub inline fn fields(storage: *Self, comptime field: Field) []FieldType(field) {
             const F = FieldType(field);
             return if (@sizeOf(F) == 0) &[_]F{} else fields: {
-                const ptr: [*]F = @ptrCast(@alignCast(&storage.bytes[comptime offsetOf(field)]));
+                const ptr: [*]F = @ptrCast(@alignCast(&storage.bytes[offsetOf(field)]));
                 break :fields ptr[0..capacity];
             };
         }
@@ -85,7 +97,7 @@ pub fn Struct(comptime T: type, comptime I: type) type {
         pub fn get(storage: Self, index: Index) T {
             var result: T = undefined;
             inline for (info.field_names) |name| {
-                @field(result, name) = storage.items(@field(Field, name))[index];
+                @field(result, name) = storage.item(@field(Field, name), index);
             }
 
             return result;
@@ -93,7 +105,7 @@ pub fn Struct(comptime T: type, comptime I: type) type {
 
         pub fn set(storage: *Self, index: Index, value: T) void {
             inline for (info.field_names) |name| {
-                storage.fields(@field(Field, name))[index] = @field(value, name);
+                storage.assign(@field(Field, name), index, @field(value, name));
             }
         }
     };
