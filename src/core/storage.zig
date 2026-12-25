@@ -428,17 +428,14 @@ pub fn Pool(comptime T: type, comptime bits: u16) type {
         pub fn get(pool: Self, index: u32) ?T {
             const indexer: Indexer = @fromBackingInt(index);
             const storage = pool.storage.items[indexer.storage];
-            return if (storage.valid(indexer.index) and storage.active(indexer.index)) storage.get(indexer.index).item.used.data else null;
+            return if (storage.valid(indexer.index) and storage.active(indexer.index)) storage.item(.item, indexer.index).used.data else null;
         }
 
         pub fn set(pool: *Self, index: u32, value: T) !void {
             const indexer: Indexer = @fromBackingInt(index);
             const storage = pool.storage.items[indexer.storage];
             if (storage.valid(indexer.index) and storage.active(indexer.index)) {
-                var item = storage.item(.item, indexer.index);
-                item.used.data = value;
-
-                storage.assign(.item, indexer.index, item);
+                storage.ptrOf(.item, indexer.index).used.data = value;
             } else return error.IndexOutOfBound;
         }
 
@@ -449,29 +446,26 @@ pub fn Pool(comptime T: type, comptime bits: u16) type {
             const storage = pool.storage.items[unused.storage];
 
             assert(!storage.active(unused.index));
-            pool.list.unused = storage.item(.item, unused.index).unused.node.next;
+            var item: *Item = storage.ptrOf(.item, unused.index);
 
+            pool.list.unused = item.unused.node.next;
             unused.index = storage.toggle(unused.index);
             assert(storage.active(unused.index));
 
-            var item = Item{
+            item.* = .{
                 .used = .{
                     .data = value,
                     .node = .{ .prev = pool.list.used, .next = .none },
                 },
             };
-            storage.assign(.item, unused.index, item);
 
             pool.list.used = unused.optionalIndex();
             if (item.used.node.prev != .none) {
                 const indexer = item.used.node.prev.indexer();
-                const s = pool.storage.items[indexer.storage];
+                item = pool.storage.items[indexer.storage].ptrOf(.item, indexer.index);
 
-                item = s.item(.item, indexer.index);
                 assert(item.used.node.next == .none);
-
                 item.used.node.next = unused.optionalIndex();
-                s.assign(.item, indexer.index, item);
             }
 
             return @backingInt(unused);
@@ -483,32 +477,27 @@ pub fn Pool(comptime T: type, comptime bits: u16) type {
             if (storage.valid(indexer.index) and storage.active(indexer.index)) {
                 indexer.index = storage.toggle(indexer.index);
 
-                var item: Item = storage.item(.item, indexer.index);
-                storage.assign(.item, indexer.index, .{
-                    .unused = .{ .node = .{ .next = pool.list.unused } },
-                });
-
+                var item: *Item = storage.ptrOf(.item, indexer.index);
                 const node = item.used.node;
+
+                item.* = .{
+                    .unused = .{ .node = .{ .next = pool.list.unused } },
+                };
+
                 if (node.prev != .none) {
                     const prev = node.prev.indexer();
-                    const s = pool.storage.items[prev.storage];
+                    item = pool.storage.items[prev.storage].ptrOf(.item, prev.index);
 
-                    item = s.item(.item, prev.index);
                     assert(index == @backingInt(item.used.node.next));
-
                     item.used.node.next = node.next;
-                    s.assign(.item, prev.index, item);
                 }
 
                 if (node.next != .none) {
                     const next = node.next.indexer();
-                    const s = pool.storage.items[next.storage];
+                    item = pool.storage.items[next.storage].ptrOf(.item, next.index);
 
-                    item = s.item(.item, next.index);
                     assert(index == @backingInt(item.used.node.prev));
-
                     item.used.node.prev = node.prev;
-                    s.assign(.item, next.index, item);
                 } else {
                     pool.list.used = node.prev;
                 }
