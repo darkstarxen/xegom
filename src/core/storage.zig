@@ -433,12 +433,16 @@ pub fn Pool(comptime T: type, comptime bits: u16) type {
 
         pub fn get(pool: Self, index: u32) ?T {
             const indexer: Indexer = @fromBackingInt(index);
+            assert(indexer.storage < pool.storage.items.len);
+
             const storage = pool.storage.items[indexer.storage];
             return if (storage.valid(indexer.index) and storage.active(indexer.index)) storage.item(.item, indexer.index).used.data else null;
         }
 
         pub fn set(pool: *Self, index: u32, value: T) !void {
             const indexer: Indexer = @fromBackingInt(index);
+            assert(indexer.storage < pool.storage.items.len);
+
             const storage = pool.storage.items[indexer.storage];
             if (storage.valid(indexer.index) and storage.active(indexer.index)) {
                 storage.ptrOf(.item, indexer.index).used.data = value;
@@ -479,6 +483,8 @@ pub fn Pool(comptime T: type, comptime bits: u16) type {
 
         pub fn remove(pool: *Self, index: u32) void {
             var indexer: Indexer = @fromBackingInt(index);
+            assert(indexer.storage < pool.storage.items.len);
+
             const storage = pool.storage.items[indexer.storage];
             if (storage.valid(indexer.index) and storage.active(indexer.index)) {
                 indexer.index = storage.toggle(indexer.index);
@@ -489,6 +495,7 @@ pub fn Pool(comptime T: type, comptime bits: u16) type {
                 item.* = .{
                     .unused = .{ .node = .{ .next = pool.list.unused } },
                 };
+                pool.list.unused = indexer.optionalIndex();
 
                 if (node.prev != .none) {
                     const prev = node.prev.indexer();
