@@ -66,8 +66,12 @@ pub fn Struct(comptime T: type, comptime I: type) type {
             return (info.field_attrs[field_index].@"align" orelse @alignOf(info.field_types[field_index]));
         }
 
+        pub inline fn init(storage: *Self) void {
+            @memset(&storage.bytes, 0);
+        }
+
         pub inline fn item(storage: Self, comptime field: Field, index: Index) FieldType(field) {
-            return storage.items(field)[index];
+            return if (@sizeOf(FieldType(field)) == 0) .{} else storage.items(field)[index];
         }
 
         pub inline fn items(storage: Self, comptime field: Field) []const FieldType(field) {
@@ -83,7 +87,7 @@ pub fn Struct(comptime T: type, comptime I: type) type {
         }
 
         pub inline fn assign(storage: *Self, comptime field: Field, index: Index, value: FieldType(field)) void {
-            storage.fields(field)[index] = value;
+            if (@sizeOf(FieldType(field)) != 0) storage.fields(field)[index] = value;
         }
 
         pub inline fn fields(storage: *Self, comptime field: Field) []FieldType(field) {
@@ -208,6 +212,7 @@ pub fn Tracking(comptime T: type, comptime bits: u16) type {
             .@"struct" => |struct_info| struct_info,
             else => @compileError("TrackingStorage only supports structs."),
         };
+        const generation_field = @field(Storage.Field, generation_field_name);
         const generation_field_name = fmt.comptimePrint("generation_{}_{}", .{ T, @sizeOf(T) });
 
         pub const capacity = Storage.capacity;
@@ -220,8 +225,12 @@ pub fn Tracking(comptime T: type, comptime bits: u16) type {
             return indexer.index;
         }
 
+        pub inline fn init(storage: *Self) void {
+            storage.raw.init();
+        }
+
         pub inline fn item(storage: Self, comptime field: Field, index: Index) FieldType(field) {
-            return storage.items(field)[indexOf(index)];
+            return if (@sizeOf(FieldType(field)) == 0) .{} else storage.items(field)[indexOf(index)];
         }
 
         pub inline fn items(storage: Self, comptime field: Field) []const FieldType(field) {
@@ -233,7 +242,7 @@ pub fn Tracking(comptime T: type, comptime bits: u16) type {
         }
 
         pub inline fn assign(storage: *Self, comptime field: Field, index: Index, value: FieldType(field)) void {
-            storage.fields(field)[indexOf(index)] = value;
+            if (@sizeOf(FieldType(field)) != 0) storage.fields(field)[indexOf(index)] = value;
         }
 
         pub inline fn fields(storage: *Self, comptime field: Field) []FieldType(field) {
@@ -241,7 +250,7 @@ pub fn Tracking(comptime T: type, comptime bits: u16) type {
         }
 
         inline fn generationOf(storage: Self, index: Storage.Index) Generation {
-            return storage.raw.item(@field(Storage.Field, generation_field_name), index);
+            return storage.raw.item(generation_field, index);
         }
 
         pub inline fn active(storage: Self, index: Index) bool {
@@ -255,10 +264,7 @@ pub fn Tracking(comptime T: type, comptime bits: u16) type {
 
         pub fn toggle(storage: *Self, index: Index) Index {
             var indexer: Indexer = @fromBackingInt(index);
-            const generation = storage.raw.ptrOf(@field(
-                Storage.Field,
-                generation_field_name,
-            ), indexer.index);
+            const generation = storage.raw.ptrOf(generation_field, indexer.index);
 
             if (generation.current == indexer.generation) {
                 generation.active = !generation.active;
@@ -414,7 +420,7 @@ pub fn Pool(comptime T: type, comptime bits: u16) type {
             };
             try pool.storage.insert(allocator, indexer.storage, storage);
 
-            storage.* = .{};
+            storage.init();
             for (0..Storage.capacity) |i| {
                 indexer.index = storage.insert(@intCast(i), .{
                     .item = .{
