@@ -176,8 +176,19 @@ pub fn Tracking(comptime T: type, comptime bits: u16) type {
         }
 
         const Storage = Struct(Item, @Int(.unsigned, bits));
-        const Generation = packed struct(u8) { current: u7, active: bool };
         const Indexer = packed struct(Index) { generation: u7, index: Storage.Index };
+        const Generation = packed struct(i8) {
+            current: u7,
+            active: bool,
+
+            inline fn fromByte(byte: i8) @This() {
+                return @fromBackingInt(byte);
+            }
+
+            inline fn toByte(generation: @This()) i8 {
+                return @backingInt(generation);
+            }
+        };
 
         const Item = Item: {
             if (@hasField(T, generation_field_name)) @compileError(fmt.comptimePrint(
@@ -192,8 +203,8 @@ pub fn Tracking(comptime T: type, comptime bits: u16) type {
             var field_names: [field_count][]const u8 = undefined;
             var field_attrs: [field_count]std.lang.Type.Struct.FieldAttributes = undefined;
 
+            field_types[last_field] = i8;
             field_attrs[last_field] = .{};
-            field_types[last_field] = Generation;
             field_names[last_field] = generation_field_name;
 
             for (0..last_field) |i| {
@@ -249,12 +260,18 @@ pub fn Tracking(comptime T: type, comptime bits: u16) type {
             return storage.raw.fields(@field(Storage.Field, @tagName(field)));
         }
 
+        pub fn bitmap(storage: Self) @Int(.unsigned, capacity) {
+            const Vec = @Vector(capacity, i8);
+            const vector: Vec = storage.raw.items(generation_field)[0..capacity].*;
+            return @bitCast(vector < @as(Vec, @splat(0)));
+        }
+
         inline fn generationOf(storage: Self, index: Storage.Index) Generation {
-            return storage.raw.item(generation_field, index);
+            return .fromByte(@atomicLoad(i8, &storage.raw.items(generation_field)[index], .acquire));
         }
 
         pub inline fn active(storage: Self, index: Index) bool {
-            return storage.generationOf(indexOf(index)).active;
+            return (@atomicLoad(i8, &storage.raw.items(generation_field)[indexOf(index)], .acquire) < 0);
         }
 
         pub inline fn valid(storage: Self, index: Index) bool {
@@ -264,7 +281,7 @@ pub fn Tracking(comptime T: type, comptime bits: u16) type {
 
         pub fn toggle(storage: *Self, index: Index) Index {
             var indexer: Indexer = @fromBackingInt(index);
-            const generation = storage.raw.ptrOf(generation_field, indexer.index);
+            const generation: *Generation = @ptrCast(storage.raw.ptrOf(generation_field, indexer.index));
 
             if (generation.current == indexer.generation) {
                 generation.active = !generation.active;
@@ -308,6 +325,8 @@ test Tracking {
 
     var storage = Storage{};
     const m1_inactive = storage.insert(0, .{ .handle = 1, .size = 4, .offset = 8 });
+
+    _ = storage.bitmap();
 
     try expect(storage.valid(m1_inactive));
     try expect(!storage.active(m1_inactive));
