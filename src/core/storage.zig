@@ -271,7 +271,7 @@ pub fn Tracking(comptime T: type, comptime bits: u16) type {
         }
 
         pub inline fn active(storage: Self, index: Index) bool {
-            return (@atomicLoad(i8, &storage.raw.items(generation_field)[indexOf(index)], .acquire) < 0);
+            return storage.generationOf(indexOf(index)).active;
         }
 
         pub inline fn valid(storage: Self, index: Index) bool {
@@ -279,18 +279,56 @@ pub fn Tracking(comptime T: type, comptime bits: u16) type {
             return (storage.generationOf(indexer.index).current == indexer.generation);
         }
 
+        pub fn activate(storage: *Self, index: Index) Index {
+            const indexer: Indexer = @fromBackingInt(index);
+            const ptr = storage.raw.ptrOf(generation_field, indexer.index);
+
+            const expected = Generation{ .active = false, .current = indexer.generation };
+            const new = Generation{ .active = true, .current = indexer.generation +% 1 };
+
+            return if (@cmpxchgStrong(
+                i8,
+                ptr,
+                expected.toByte(),
+                new.toByte(),
+                .acq_rel,
+                .monotonic,
+            ) == null) @backingInt(Indexer{ .index = indexer.index, .generation = new.current }) else index;
+        }
+
+        pub fn deactivate(storage: *Self, index: Index) void {
+            const indexer: Indexer = @fromBackingInt(index);
+            const ptr = storage.raw.ptrOf(generation_field, indexer.index);
+
+            const expected = Generation{ .active = true, .current = indexer.generation };
+            const new = Generation{ .active = false, .current = indexer.generation };
+
+            _ = @cmpxchgStrong(
+                i8,
+                ptr,
+                expected.toByte(),
+                new.toByte(),
+                .acq_rel,
+                .monotonic,
+            );
+        }
+
         pub fn toggle(storage: *Self, index: Index) Index {
-            var indexer: Indexer = @fromBackingInt(index);
-            const generation: *Generation = @ptrCast(storage.raw.ptrOf(generation_field, indexer.index));
+            const indexer: Indexer = @fromBackingInt(index);
+            const ptr = storage.raw.ptrOf(generation_field, indexer.index);
 
-            if (generation.current == indexer.generation) {
-                generation.active = !generation.active;
-                generation.current +%= @intFromBool(generation.active);
+            const status = @atomicLoad(i8, ptr, .acquire) >= 0;
+            const expected = Generation{ .active = !status, .current = indexer.generation };
+            const new = Generation{ .active = status, .current = indexer.generation +% @intFromBool(status) };
 
-                indexer.generation = generation.current;
-            }
-
-            return @backingInt(indexer);
+            return if (@cmpxchgStrong(
+                i8,
+                ptr,
+                expected.toByte(),
+                new.toByte(),
+                .acq_rel,
+                .monotonic,
+            ) == null) @backingInt(Indexer{ .index = indexer.index, .generation = new.current }) else index;
         }
 
         pub fn insert(storage: *Self, index: Storage.Index, value: T) Index {
