@@ -11,8 +11,7 @@ const assert = std.debug.assert;
 const expect = std.testing.expect;
 
 pub fn Struct(comptime T: type, comptime I: type) type {
-    assert(I != u0);
-    assert(@sizeOf(T) > 0);
+    assert((I != u0) and (@sizeOf(T) > 0));
 
     return struct {
         const Self = @This();
@@ -171,8 +170,7 @@ test Struct {
 }
 
 pub fn Tracking(comptime T: type, comptime bits: u16) type {
-    assert(bits != 0);
-    assert(@sizeOf(T) > 0);
+    assert((bits > 0) and (@sizeOf(T) > 0));
 
     return struct {
         const Self = @This();
@@ -423,8 +421,7 @@ test Tracking {
 }
 
 pub fn Pool(comptime T: type, comptime bits: u16) type {
-    assert(bits < 25);
-    assert(@sizeOf(T) > 0);
+    assert((bits < 25) and (@sizeOf(T) > 0));
 
     return struct {
         const Self = @This();
@@ -432,13 +429,14 @@ pub fn Pool(comptime T: type, comptime bits: u16) type {
         const Storage = Tracking(struct { item: Item }, bits);
         const Indexer = packed struct(u32) {
             index: Storage.Index,
-            storage: @Int(.unsigned, 32 - (bits + 7)),
+            block: @Int(.unsigned, 32 - (bits + 7)),
 
             inline fn optionalIndex(indexer: @This()) OptionalIndex {
                 return @fromBackingInt(@backingInt(indexer));
             }
         };
 
+        const Item = union { data: T, next: OptionalIndex };
         const OptionalIndex = enum(u32) {
             none = math.maxInt(u32),
             _,
@@ -448,33 +446,20 @@ pub fn Pool(comptime T: type, comptime bits: u16) type {
             }
         };
 
-        const Item = union(enum) {
-            unused: struct { node: List.SingleNode },
-            used: struct { data: T, node: List.DoubleNode },
-        };
-        const List = packed struct(u64) {
-            const SingleNode = packed struct(u32) { next: OptionalIndex };
-            const DoubleNode = packed struct(u64) { prev: OptionalIndex, next: OptionalIndex };
-
-            const empty = List{ .used = .none, .unused = .none };
-
-            used: OptionalIndex,
-            unused: OptionalIndex,
-        };
-
         pub const min_capacity = Storage.capacity;
-        pub const empty = Self{ .list = .empty, .storage = .empty };
+        pub const max_capacity = (OptionalIndex.none.indexer().block - 1) * min_capacity;
+        pub const empty = Self{ .free = .none, .blocks = .empty };
 
-        list: List,
-        storage: std.ArrayList(*Storage),
+        free: OptionalIndex,
+        blocks: std.ArrayList(*Storage),
 
         pub fn deinit(pool: *Self, allocator: Allocator) void {
-            defer pool.storage.deinit(allocator);
-            for (pool.storage.items) |storage| allocator.destroy(storage);
+            defer pool.blocks.deinit(allocator);
+            for (pool.blocks.items) |storage| allocator.destroy(storage);
         }
 
         pub fn grow(pool: *Self, allocator: Allocator) !void {
-            if (pool.storage.items.len == OptionalIndex.none.indexer().storage)
+            if (pool.blocks.items.len == OptionalIndex.none.indexer().block)
                 return error.OutOfMemory;
 
             const storage = try allocator.create(Storage);
@@ -482,104 +467,65 @@ pub fn Pool(comptime T: type, comptime bits: u16) type {
 
             var indexer = Indexer{
                 .index = undefined,
-                .storage = @intCast(pool.storage.items.len),
+                .block = @intCast(pool.blocks.items.len),
             };
-            try pool.storage.insert(allocator, indexer.storage, storage);
+            try pool.blocks.insert(allocator, indexer.block, storage);
 
             storage.init();
             for (0..Storage.capacity) |i| {
                 indexer.index = storage.insert(@intCast(i), .{
-                    .item = .{
-                        .unused = .{ .node = .{ .next = pool.list.unused } },
-                    },
+                    .item = .{ .next = pool.free },
                 });
-                pool.list.unused = indexer.optionalIndex();
+                pool.free = indexer.optionalIndex();
             }
         }
 
         pub fn get(pool: Self, index: u32) ?T {
             const indexer: Indexer = @fromBackingInt(index);
-            assert(indexer.storage < pool.storage.items.len);
+            assert(indexer.block < pool.blocks.items.len);
 
-            const storage = pool.storage.items[indexer.storage];
-            return if (storage.valid(indexer.index) and storage.active(indexer.index)) storage.item(.item, indexer.index).used.data else null;
+            const storage = pool.blocks.items[indexer.block];
+            return if (storage.valid(indexer.index) and storage.active(indexer.index)) storage.item(.item, indexer.index).data else null;
         }
 
         pub fn set(pool: *Self, index: u32, value: T) !void {
             const indexer: Indexer = @fromBackingInt(index);
-            assert(indexer.storage < pool.storage.items.len);
+            assert(indexer.block < pool.blocks.items.len);
 
-            const storage = pool.storage.items[indexer.storage];
+            const storage = pool.blocks.items[indexer.block];
             if (storage.valid(indexer.index) and storage.active(indexer.index)) {
-                storage.ptrOf(.item, indexer.index).used.data = value;
+                storage.assign(.item, indexer.index, .{ .data = value });
             } else return error.IndexOutOfBound;
         }
 
         pub fn append(pool: *Self, allocator: Allocator, value: T) !u32 {
-            if (pool.list.unused == .none) try pool.grow(allocator);
+            if (pool.free == .none) try pool.grow(allocator);
 
-            var unused = pool.list.unused.indexer();
-            const storage = pool.storage.items[unused.storage];
+            var free = pool.free.indexer();
+            const storage = pool.blocks.items[free.block];
 
-            assert(!storage.active(unused.index));
-            var item: *Item = storage.ptrOf(.item, unused.index);
+            const index = free.index;
+            assert(!storage.active(index));
+            const item = storage.ptrOf(.item, index);
 
-            pool.list.unused = item.unused.node.next;
-            unused.index = storage.toggle(unused.index);
-            assert(storage.active(unused.index));
+            pool.free = item.next;
+            item.* = .{ .data = value };
 
-            item.* = .{
-                .used = .{
-                    .data = value,
-                    .node = .{ .prev = pool.list.used, .next = .none },
-                },
-            };
+            free.index = storage.activate(index);
+            assert(free.index != index);
 
-            pool.list.used = unused.optionalIndex();
-            if (item.used.node.prev != .none) {
-                const indexer = item.used.node.prev.indexer();
-                item = pool.storage.items[indexer.storage].ptrOf(.item, indexer.index);
-
-                assert(item.used.node.next == .none);
-                item.used.node.next = unused.optionalIndex();
-            }
-
-            return @backingInt(unused);
+            return @backingInt(free);
         }
 
         pub fn remove(pool: *Self, index: u32) void {
             var indexer: Indexer = @fromBackingInt(index);
-            assert(indexer.storage < pool.storage.items.len);
+            assert(indexer.block < pool.blocks.items.len);
 
-            const storage = pool.storage.items[indexer.storage];
+            const storage = pool.blocks.items[indexer.block];
             if (storage.valid(indexer.index) and storage.active(indexer.index)) {
-                indexer.index = storage.toggle(indexer.index);
-
-                var item: *Item = storage.ptrOf(.item, indexer.index);
-                const node = item.used.node;
-
-                item.* = .{
-                    .unused = .{ .node = .{ .next = pool.list.unused } },
-                };
-                pool.list.unused = indexer.optionalIndex();
-
-                if (node.prev != .none) {
-                    const prev = node.prev.indexer();
-                    item = pool.storage.items[prev.storage].ptrOf(.item, prev.index);
-
-                    assert(index == @backingInt(item.used.node.next));
-                    item.used.node.next = node.next;
-                }
-
-                if (node.next != .none) {
-                    const next = node.next.indexer();
-                    item = pool.storage.items[next.storage].ptrOf(.item, next.index);
-
-                    assert(index == @backingInt(item.used.node.prev));
-                    item.used.node.prev = node.prev;
-                } else {
-                    pool.list.used = node.prev;
-                }
+                storage.deactivate(indexer.index);
+                pool.free = indexer.optionalIndex();
+                storage.assign(.item, indexer.index, .{ .next = pool.free });
             }
         }
     };
