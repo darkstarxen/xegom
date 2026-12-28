@@ -423,6 +423,9 @@ test Tracking {
 }
 
 pub fn Pool(comptime T: type, comptime bits: u16) type {
+    assert(bits < 25);
+    assert(@sizeOf(T) > 0);
+
     return struct {
         const Self = @This();
 
