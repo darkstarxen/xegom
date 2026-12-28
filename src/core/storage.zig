@@ -11,6 +11,8 @@ const assert = std.debug.assert;
 const expect = std.testing.expect;
 
 pub fn Struct(comptime T: type, comptime I: type) type {
+    assert(@sizeOf(T) > 0);
+
     return struct {
         const Self = @This();
 
