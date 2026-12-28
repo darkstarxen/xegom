@@ -512,6 +512,23 @@ pub fn Pool(comptime T: type, comptime bits: u16) type {
                 storage.assign(.item, indexer.index, .{ .next = pool.free });
             }
         }
+
+        pub fn pop(pool: *Self, index: u32) ?T {
+            var indexer: Indexer = @fromBackingInt(index);
+            assert(indexer.block < pool.blocks.items.len);
+
+            const storage = pool.blocks.items[indexer.block];
+            return if (storage.valid(indexer.index)) data: {
+                storage.deactivate(indexer.index);
+                pool.free = indexer.optionalIndex();
+                const item = storage.ptrOf(.item, indexer.index);
+
+                const data = item.data;
+                item.* = .{ .next = pool.free };
+
+                break :data data;
+            } else null;
+        }
     };
 }
 
@@ -539,4 +556,10 @@ test Pool {
 
     pool.remove(m1);
     try expect(pool.get(m1) == null);
+
+    const m2 = try pool.append(gpa, memory);
+    const m2_memory = pool.pop(m2).?;
+
+    try expect(pool.get(m2) == null);
+    try expect(mem.eql(u8, mem.asBytes(&memory), mem.asBytes(&m2_memory)));
 }
