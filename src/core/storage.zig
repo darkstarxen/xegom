@@ -170,6 +170,8 @@ test Struct {
 }
 
 pub fn Tracking(comptime T: type, comptime bits: u16) type {
+    assert(@sizeOf(T) > 0);
+
     return struct {
         const Self = @This();
 
