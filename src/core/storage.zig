@@ -469,7 +469,7 @@ pub fn Pool(comptime T: type, comptime bits: u16) type {
             assert(indexer.block < pool.blocks.items.len);
 
             const storage = pool.blocks.items[indexer.block];
-            return if (storage.valid(indexer.index) and storage.active(indexer.index)) storage.item(.item, indexer.index).data else null;
+            return if (storage.valid(indexer.index)) storage.item(.item, indexer.index).data else null;
         }
 
         pub fn set(pool: *Self, index: u32, value: T) !void {
@@ -477,7 +477,7 @@ pub fn Pool(comptime T: type, comptime bits: u16) type {
             assert(indexer.block < pool.blocks.items.len);
 
             const storage = pool.blocks.items[indexer.block];
-            if (storage.valid(indexer.index) and storage.active(indexer.index)) {
+            if (storage.valid(indexer.index)) {
                 storage.assign(.item, indexer.index, .{ .data = value });
             } else return error.IndexOutOfBound;
         }
@@ -506,7 +506,7 @@ pub fn Pool(comptime T: type, comptime bits: u16) type {
             assert(indexer.block < pool.blocks.items.len);
 
             const storage = pool.blocks.items[indexer.block];
-            if (storage.valid(indexer.index) and storage.active(indexer.index)) {
+            if (storage.valid(indexer.index)) {
                 storage.deactivate(indexer.index);
                 pool.free = indexer.optionalIndex();
                 storage.assign(.item, indexer.index, .{ .next = pool.free });
