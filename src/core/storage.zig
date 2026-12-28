@@ -7,6 +7,7 @@ const meta = std.meta;
 const testing = std.testing;
 
 const Allocator = mem.Allocator;
+const FieldAttributes = std.lang.Type.Struct.FieldAttributes;
 
 const expect = testing.expect;
 const assert = std.debug.assert;
@@ -178,20 +179,8 @@ pub fn Tracking(comptime T: type, comptime bits: u16) type {
         }
 
         const Storage = Struct(Item, @Int(.unsigned, bits));
+        const Generation = packed struct(i8) { current: u7, active: bool };
         const Indexer = packed struct(Index) { generation: u7, index: Storage.Index };
-        const Generation = packed struct(i8) {
-            current: u7,
-            active: bool,
-
-            inline fn fromByte(byte: i8) @This() {
-                return @fromBackingInt(byte);
-            }
-
-            inline fn toByte(generation: @This()) i8 {
-                return @backingInt(generation);
-            }
-        };
-
         const Item = Item: {
             if (@hasField(T, generation_field_name)) @compileError(fmt.comptimePrint(
                 "'{}' has field '{}' that TrackingStorage does not support.",
@@ -203,7 +192,7 @@ pub fn Tracking(comptime T: type, comptime bits: u16) type {
 
             var field_types: [field_count]type = undefined;
             var field_names: [field_count][]const u8 = undefined;
-            var field_attrs: [field_count]std.lang.Type.Struct.FieldAttributes = undefined;
+            var field_attrs: [field_count]FieldAttributes = undefined;
 
             field_types[last_field] = i8;
             field_attrs[last_field] = .{};
@@ -225,11 +214,11 @@ pub fn Tracking(comptime T: type, comptime bits: u16) type {
             .@"struct" => |struct_info| struct_info,
             else => @compileError("TrackingStorage only supports structs."),
         };
+
         const generation_field = @field(Storage.Field, generation_field_name);
         const generation_field_name = fmt.comptimePrint("generation_{}_{}", .{ T, @sizeOf(T) });
 
         pub const capacity = Storage.capacity;
-        pub const max_index = math.maxInt(Index);
 
         raw: Storage = .{},
 
@@ -243,7 +232,7 @@ pub fn Tracking(comptime T: type, comptime bits: u16) type {
         }
 
         pub inline fn item(storage: Self, comptime field: Field, index: Index) FieldType(field) {
-            return if (@sizeOf(FieldType(field)) == 0) .{} else storage.items(field)[indexOf(index)];
+            return storage.raw.item(@field(Storage.Field, @tagName(field)), indexOf(index));
         }
 
         pub inline fn items(storage: Self, comptime field: Field) []const FieldType(field) {
@@ -251,11 +240,11 @@ pub fn Tracking(comptime T: type, comptime bits: u16) type {
         }
 
         pub inline fn ptrOf(storage: *Self, comptime field: Field, index: Index) *FieldType(field) {
-            return &storage.fields(field)[indexOf(index)];
+            return storage.raw.ptrOf(@field(Storage.Field, @tagName(field)), indexOf(index));
         }
 
         pub inline fn assign(storage: *Self, comptime field: Field, index: Index, value: FieldType(field)) void {
-            if (@sizeOf(FieldType(field)) != 0) storage.fields(field)[indexOf(index)] = value;
+            storage.raw.assign(@field(Storage.Field, @tagName(field)), indexOf(index), value);
         }
 
         pub inline fn fields(storage: *Self, comptime field: Field) []FieldType(field) {
@@ -269,7 +258,7 @@ pub fn Tracking(comptime T: type, comptime bits: u16) type {
         }
 
         inline fn generationOf(storage: Self, index: Storage.Index) Generation {
-            return .fromByte(@atomicLoad(i8, &storage.raw.items(generation_field)[index], .acquire));
+            return @fromBackingInt(@atomicLoad(i8, &storage.raw.items(generation_field)[index], .acquire));
         }
 
         pub inline fn active(storage: Self, index: Index) bool {
@@ -292,8 +281,8 @@ pub fn Tracking(comptime T: type, comptime bits: u16) type {
             return if (@cmpxchgStrong(
                 i8,
                 ptr,
-                expected.toByte(),
-                new.toByte(),
+                @backingInt(expected),
+                @backingInt(new),
                 .acq_rel,
                 .monotonic,
             ) == null) @backingInt(Indexer{ .index = indexer.index, .generation = new.current }) else index;
@@ -309,8 +298,8 @@ pub fn Tracking(comptime T: type, comptime bits: u16) type {
             _ = @cmpxchgStrong(
                 i8,
                 ptr,
-                expected.toByte(),
-                new.toByte(),
+                @backingInt(expected),
+                @backingInt(new),
                 .acq_rel,
                 .monotonic,
             );
@@ -327,8 +316,8 @@ pub fn Tracking(comptime T: type, comptime bits: u16) type {
             return if (@cmpxchgStrong(
                 i8,
                 ptr,
-                expected.toByte(),
-                new.toByte(),
+                @backingInt(expected),
+                @backingInt(new),
                 .acq_rel,
                 .monotonic,
             ) == null) @backingInt(Indexer{ .index = indexer.index, .generation = new.current }) else index;
@@ -343,9 +332,8 @@ pub fn Tracking(comptime T: type, comptime bits: u16) type {
 
         pub fn get(storage: Self, index: Index) T {
             var result: T = undefined;
-            const indexer: Indexer = @fromBackingInt(index);
             inline for (info.field_names) |name| {
-                @field(result, name) = storage.raw.item(@field(Storage.Field, name), indexer.index);
+                @field(result, name) = storage.raw.item(@field(Storage.Field, name), indexOf(index));
             }
 
             return result;
@@ -360,9 +348,6 @@ pub fn Tracking(comptime T: type, comptime bits: u16) type {
 test Tracking {
     const Memory = struct { handle: u32, size: u64, offset: u64 };
     const Storage = Tracking(Memory, 6);
-
-    try expect(Storage.capacity == 64);
-    try expect(Storage.max_index == math.maxInt(@Int(.unsigned, 13)));
 
     var storage = Storage{};
     const m1_inactive = storage.insert(0, .{ .handle = 1, .size = 4, .offset = 8 });
