@@ -280,7 +280,8 @@ pub fn Tracking(comptime T: type, comptime bits: u16) type {
 
         pub inline fn valid(storage: Self, index: Index) bool {
             const indexer: Indexer = @fromBackingInt(index);
-            return (storage.generationOf(indexer.index).current == indexer.generation);
+            const generation = storage.generationOf(indexer.index);
+            return (generation.active and (generation.current == indexer.generation));
         }
 
         pub fn activate(storage: *Self, index: Index) Index {
