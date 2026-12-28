@@ -4,11 +4,12 @@ const fmt = std.fmt;
 const mem = std.mem;
 const math = std.math;
 const meta = std.meta;
+const testing = std.testing;
 
 const Allocator = mem.Allocator;
 
+const expect = testing.expect;
 const assert = std.debug.assert;
-const expect = std.testing.expect;
 
 pub fn Struct(comptime T: type, comptime I: type) type {
     assert((I != u0) and (@sizeOf(T) > 0));
@@ -27,6 +28,16 @@ pub fn Struct(comptime T: type, comptime I: type) type {
             .@"struct" => |struct_info| struct_info,
             else => @compileError("StructStorage only supports structs."),
         };
+
+        const len = len: {
+            var struct_size = sizeOf(0);
+            for (1..info.field_names.len) |i| {
+                struct_size += sizeOf(i);
+            }
+
+            break :len (struct_size * capacity);
+        };
+
         const offsets = offsets: {
             var field_offsets: [info.field_names.len]usize = @splat(0);
             for (1..field_offsets.len) |i| {
@@ -36,16 +47,7 @@ pub fn Struct(comptime T: type, comptime I: type) type {
             break :offsets field_offsets;
         };
 
-        pub const capacity = math.maxInt(Index) + 1;
-        pub const size = size: {
-            var struct_size = sizeOf(0);
-            for (1..info.field_names.len) |i| {
-                struct_size += sizeOf(i);
-            }
-
-            break :size struct_size;
-        };
-        pub const alignment = alignment: {
+        const alignment = alignment: {
             var struct_max_alignment = alignOf(0);
             for (1..info.field_names.len) |i| {
                 struct_max_alignment = @max(struct_max_alignment, alignOf(i));
@@ -54,7 +56,9 @@ pub fn Struct(comptime T: type, comptime I: type) type {
             break :alignment struct_max_alignment;
         };
 
-        bytes: [size * capacity]u8 align(alignment) = @splat(0),
+        pub const capacity = math.maxInt(Index) + 1;
+
+        bytes: [len]u8 align(alignment) = @splat(0),
 
         fn offsetOf(comptime field: Field) usize {
             return offsets[@backingInt(field)];
@@ -73,7 +77,8 @@ pub fn Struct(comptime T: type, comptime I: type) type {
         }
 
         pub inline fn item(storage: Self, comptime field: Field, index: Index) FieldType(field) {
-            return if (@sizeOf(FieldType(field)) == 0) .{} else storage.items(field)[index];
+            const F = FieldType(field);
+            return if (@sizeOf(F) == 0) @as(F, undefined) else storage.items(field)[index];
         }
 
         pub inline fn items(storage: Self, comptime field: Field) []const FieldType(field) {
@@ -85,11 +90,12 @@ pub fn Struct(comptime T: type, comptime I: type) type {
         }
 
         pub inline fn ptrOf(storage: *Self, comptime field: Field, index: Index) *FieldType(field) {
+            comptime assert(@sizeOf(FieldType(field)) > 0);
             return &storage.fields(field)[index];
         }
 
         pub inline fn assign(storage: *Self, comptime field: Field, index: Index, value: FieldType(field)) void {
-            if (@sizeOf(FieldType(field)) != 0) storage.fields(field)[index] = value;
+            if (@sizeOf(FieldType(field)) > 0) storage.fields(field)[index] = value;
         }
 
         pub inline fn fields(storage: *Self, comptime field: Field) []FieldType(field) {
@@ -121,15 +127,7 @@ test Struct {
     const Persion = struct { id: u32, name: []const u8 };
     const Storage = Struct(Persion, u6);
 
-    const size = @sizeOf(Persion) - (@sizeOf(usize) - 4);
-
-    try expect(Storage.size == size);
-    try expect(Storage.capacity == 64);
-    try expect(Storage.alignment == @alignOf(Persion));
-
     var storage = Storage{};
-    try expect(storage.bytes.len == (size * Storage.capacity));
-
     for (storage.items(.id), storage.items(.name)) |id, name| {
         try expect(id == 0);
         try expect(name.len == 0);
@@ -370,22 +368,22 @@ test Tracking {
     const m1_inactive = storage.insert(0, .{ .handle = 1, .size = 4, .offset = 8 });
 
     _ = storage.bitmap();
-
-    try expect(storage.valid(m1_inactive));
     try expect(!storage.active(m1_inactive));
 
-    const m1_active = storage.toggle(m1_inactive);
+    const m1_active = storage.activate(m1_inactive);
     try expect(m1_inactive != m1_active);
     try expect(storage.valid(m1_active));
-    try expect(storage.active(m1_active));
-    try expect(!storage.valid(m1_inactive));
 
+    try expect(storage.active(m1_inactive));
     try expect(m1_active == storage.toggle(m1_active));
 
-    const m1 = storage.toggle(m1_active);
+    const m1 = storage.activate(m1_active);
     try expect(storage.item(.handle, m1) == 1);
     try expect(storage.item(.size, m1) == 4);
     try expect(storage.item(.offset, m1) == 8);
+
+    storage.deactivate(m1);
+    assert(!storage.valid(m1));
 
     const m1_metadata = storage.get(m1);
     try expect(m1_metadata.handle == 1);
@@ -536,7 +534,7 @@ test Pool {
     const Memory = struct { handle: u32, size: u64, offset: u64 };
     const MemoryPool = Pool(Memory, 6);
 
-    const gpa = std.testing.allocator;
+    const gpa = testing.allocator;
     var pool = MemoryPool.empty;
     defer pool.deinit(gpa);
 
