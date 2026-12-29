@@ -4,8 +4,10 @@ const fmt = std.fmt;
 const mem = std.mem;
 const math = std.math;
 const meta = std.meta;
+const atomic = std.atomic;
 const testing = std.testing;
 
+const Atomic = atomic.Value;
 const Allocator = mem.Allocator;
 const FieldAttributes = std.lang.Type.Struct.FieldAttributes;
 
@@ -404,23 +406,23 @@ test Tracking {
     try expect(storage.item(.offset, m3) == 32);
 }
 
-pub fn Pool(comptime T: type, comptime bits: u16) type {
-    assert((bits < 25) and (@sizeOf(T) > 0));
+pub const PoolOptions = struct { bits: u16 };
+pub fn StructPool(comptime T: type, comptime options: PoolOptions) type {
+    assert((options.bits < 25) and (@sizeOf(T) > 0));
 
     return struct {
-        const Self = @This();
+        const root = @This();
 
-        const Storage = Tracking(struct { item: Item }, bits);
+        const Storage = Tracking(Item, options.bits);
         const Indexer = packed struct(u32) {
             index: Storage.Index,
-            block: @Int(.unsigned, 32 - (bits + 7)),
+            block: @Int(.unsigned, 32 - (options.bits + 7)),
 
             inline fn optionalIndex(indexer: @This()) OptionalIndex {
                 return @fromBackingInt(@backingInt(indexer));
             }
         };
 
-        const Item = union { data: T, next: OptionalIndex };
         const OptionalIndex = enum(u32) {
             none = math.maxInt(u32),
             _,
@@ -430,19 +432,65 @@ pub fn Pool(comptime T: type, comptime bits: u16) type {
             }
         };
 
+        const Item = if (@hasField(T, next_field_name)) T else Item: {
+            const last_field = info.field_names.len;
+            const field_count = last_field + 1;
+
+            var field_types: [field_count]type = undefined;
+            var field_names: [field_count][]const u8 = undefined;
+            var field_attrs: [field_count]FieldAttributes = undefined;
+
+            field_attrs[last_field] = .{};
+            field_types[last_field] = OptionalIndex;
+            field_names[last_field] = next_field_name;
+
+            for (0..last_field) |i| {
+                field_attrs[i] = info.field_attrs[i];
+                field_names[i] = info.field_names[i];
+                field_types[i] = info.field_types[i];
+            }
+
+            break :Item @Struct(.auto, null, &field_names, &field_types, &field_attrs);
+        };
+
+        const info = switch (@typeInfo(T)) {
+            .@"struct" => |struct_info| struct_info,
+            else => @compileError("StructPool only supports structs."),
+        };
+
+        const next_field = @field(Storage.Field, next_field_name);
+        const next_field_name = if (@sizeOf(T) >= @sizeOf(OptionalIndex)) for (
+            info.field_attrs,
+            info.field_names,
+            info.field_types,
+        ) |attrs, name, F| {
+            if (@sizeOf(F) < @sizeOf(OptionalIndex)) continue;
+
+            const alignment = attrs.@"align" orelse @alignOf(F);
+            if (alignment >= @alignOf(OptionalIndex)) break name;
+        } else name: {
+            const name = fmt.comptimePrint("next_{}_{}", .{ T, @sizeOf(T) });
+            if (@hasField(T, name)) @compileError(fmt.comptimePrint(
+                "'{}' has field '{}' that StructPool does not support.",
+                .{ T, name },
+            ));
+
+            break :name name;
+        };
+
         pub const min_capacity = Storage.capacity;
         pub const max_capacity = (OptionalIndex.none.indexer().block - 1) * min_capacity;
-        pub const empty = Self{ .free = .none, .blocks = .empty };
+        pub const empty = root{ .free = .none, .blocks = .empty };
 
         free: OptionalIndex,
         blocks: std.ArrayList(*Storage),
 
-        pub fn deinit(pool: *Self, allocator: Allocator) void {
+        pub fn deinit(pool: *root, allocator: Allocator) void {
             defer pool.blocks.deinit(allocator);
             for (pool.blocks.items) |storage| allocator.destroy(storage);
         }
 
-        pub fn grow(pool: *Self, allocator: Allocator) !void {
+        pub fn grow(pool: *root, allocator: Allocator) !void {
             if (pool.blocks.items.len == OptionalIndex.none.indexer().block)
                 return error.OutOfMemory;
 
@@ -457,32 +505,52 @@ pub fn Pool(comptime T: type, comptime bits: u16) type {
 
             storage.init();
             for (0..Storage.capacity) |i| {
-                indexer.index = storage.insert(@intCast(i), .{
-                    .item = .{ .next = pool.free },
-                });
+                var item: Item = undefined;
+                const next: *OptionalIndex = @ptrCast(@alignCast(&@field(item, next_field_name)));
+
+                next.* = pool.free;
+                indexer.index = storage.insert(@intCast(i), item);
+
                 pool.free = indexer.optionalIndex();
             }
         }
 
-        pub fn get(pool: Self, index: u32) ?T {
+        pub fn get(pool: root, index: u32) ?T {
             const indexer: Indexer = @fromBackingInt(index);
             assert(indexer.block < pool.blocks.items.len);
 
             const storage = pool.blocks.items[indexer.block];
-            return if (storage.valid(indexer.index)) storage.item(.item, indexer.index).data else null;
+            return if (storage.valid(indexer.index)) data: {
+                var result: T = undefined;
+                inline for (info.field_names) |name| {
+                    @field(result, name) = storage.item(@field(Storage.Field, name), indexer.index);
+                }
+
+                break :data result;
+            } else null;
         }
 
-        pub fn set(pool: *Self, index: u32, value: T) !void {
+        pub fn set(pool: root, index: u32, value: T) !void {
             const indexer: Indexer = @fromBackingInt(index);
             assert(indexer.block < pool.blocks.items.len);
 
             const storage = pool.blocks.items[indexer.block];
             if (storage.valid(indexer.index)) {
-                storage.assign(.item, indexer.index, .{ .data = value });
+                inline for (info.field_names) |name| {
+                    storage.assign(@field(Storage.Field, name), indexer.index, @field(value, name));
+                }
             } else return error.IndexOutOfBound;
         }
 
-        pub fn append(pool: *Self, allocator: Allocator, value: T) !u32 {
+        inline fn nextOf(storage: *Storage, index: Storage.Index) OptionalIndex {
+            return nextPtrOf(storage, index).*;
+        }
+
+        inline fn nextPtrOf(storage: *Storage, index: Storage.Index) *OptionalIndex {
+            return @ptrCast(@alignCast(storage.ptrOf(next_field, index)));
+        }
+
+        pub fn append(pool: *root, allocator: Allocator, value: T) !u32 {
             if (pool.free == .none) try pool.grow(allocator);
 
             var free = pool.free.indexer();
@@ -490,10 +558,11 @@ pub fn Pool(comptime T: type, comptime bits: u16) type {
 
             const index = free.index;
             assert(!storage.active(index));
-            const item = storage.ptrOf(.item, index);
 
-            pool.free = item.next;
-            item.* = .{ .data = value };
+            pool.free = nextOf(storage, index);
+            inline for (info.field_names) |name| {
+                storage.assign(@field(Storage.Field, name), index, @field(value, name));
+            }
 
             free.index = storage.activate(index);
             assert(free.index != index);
@@ -501,30 +570,34 @@ pub fn Pool(comptime T: type, comptime bits: u16) type {
             return @backingInt(free);
         }
 
-        pub fn remove(pool: *Self, index: u32) void {
+        pub fn remove(pool: *root, index: u32) void {
             var indexer: Indexer = @fromBackingInt(index);
             assert(indexer.block < pool.blocks.items.len);
 
             const storage = pool.blocks.items[indexer.block];
             if (storage.valid(indexer.index)) {
                 storage.deactivate(indexer.index);
+
+                nextPtrOf(storage, indexer.index).* = pool.free;
                 pool.free = indexer.optionalIndex();
-                storage.assign(.item, indexer.index, .{ .next = pool.free });
             }
         }
 
-        pub fn pop(pool: *Self, index: u32) ?T {
+        pub fn pop(pool: *root, index: u32) ?T {
             var indexer: Indexer = @fromBackingInt(index);
             assert(indexer.block < pool.blocks.items.len);
 
             const storage = pool.blocks.items[indexer.block];
             return if (storage.valid(indexer.index)) data: {
                 storage.deactivate(indexer.index);
-                pool.free = indexer.optionalIndex();
-                const item = storage.ptrOf(.item, indexer.index);
 
-                const data = item.data;
-                item.* = .{ .next = pool.free };
+                var data: T = undefined;
+                inline for (info.field_names) |name| {
+                    @field(data, name) = storage.item(@field(Storage.Field, name), indexer.index);
+                }
+
+                nextPtrOf(storage, indexer.index).* = pool.free;
+                pool.free = indexer.optionalIndex();
 
                 break :data data;
             } else null;
@@ -532,9 +605,26 @@ pub fn Pool(comptime T: type, comptime bits: u16) type {
     };
 }
 
+pub fn Pool(comptime T: type, comptime options: PoolOptions) type {
+    return struct {
+        const Self = @This();
+
+        const Item = switch (@typeInfo(T)) {
+            .@"struct" => T,
+            .@"union" => |union_info| if (union_info.tag_type) |Tag| struct {
+                tag: Tag,
+                data: meta.BareUnion(T),
+            } else struct { data: T },
+            else => struct { data: T },
+        };
+
+        raw: StructPool(Item, options),
+    };
+}
+
 test Pool {
     const Memory = struct { handle: u32, size: u64, offset: u64 };
-    const MemoryPool = Pool(Memory, 6);
+    const MemoryPool = StructPool(Memory, .{ .bits = 6 });
 
     const gpa = testing.allocator;
     var pool = MemoryPool.empty;
