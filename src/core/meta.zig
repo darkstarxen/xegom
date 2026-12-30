@@ -18,12 +18,10 @@ pub fn Inject(comptime T: type, comptime options: InjectOptions) type {
         .@"union" => |extras| Union: {
             const info = switch (@typeInfo(T)) {
                 .@"union" => |info| info,
-                else => @compileError(print("[Union Field Injection Failed] '{}' is not an union.", .{T})),
+                else => @compileError(print("'{}' is not an union.", .{T})),
             };
-            if (@hasField(T, options.name)) @compileError(print(
-                "[Union Field Injection Failed] '{}' already has field '{s}'",
-                .{ T, options.name },
-            ));
+            if (@hasField(T, options.name))
+                @compileError(print("'{}' already has field '{s}'", .{ T, options.name }));
 
             const last_field = info.field_names.len;
             const field_count = info.field_names.len + 1;
@@ -51,12 +49,10 @@ pub fn Inject(comptime T: type, comptime options: InjectOptions) type {
         .@"struct" => |extras| Struct: {
             const info = switch (@typeInfo(T)) {
                 .@"struct" => |info| info,
-                else => @compileError(print("[Struct Field Injection Failed] '{}' is not a struct.", .{T})),
+                else => @compileError(print("'{}' is not a struct.", .{T})),
             };
-            if (@hasField(T, options.name)) @compileError(print(
-                "[Struct Field Injection Failed] '{}' already has field '{s}'",
-                .{ T, options.name },
-            ));
+            if (@hasField(T, options.name))
+                @compileError(print("'{}' already has field '{s}'", .{ T, options.name }));
 
             const last_field = info.field_names.len;
             const field_count = info.field_names.len + 1;
@@ -98,21 +94,19 @@ pub fn Merge(comptime T_0: type, comptime T_1: type, comptime options: MergeOpti
         .arg_type => |arg_type| Union: {
             const info_0 = switch (@typeInfo(T_0)) {
                 .@"union" => |info| info,
-                else => @compileError(print("[Union Merge Failed] '{}' is not an union.", .{T_0})),
+                else => @compileError(print("'{}' is not an union.", .{T_0})),
             };
             const info_1 = switch (@typeInfo(T_1)) {
                 .@"union" => |info| info,
-                else => @compileError(print("[Union Merge Failed] '{}' is not an union.", .{T_1})),
+                else => @compileError(print("'{}' is not an union.", .{T_1})),
             };
             const field_count = info_0.field_names.len + info_1.field_names.len;
 
             {
                 var intersection = getPresentFieldName(T_0, info_1.field_names);
                 if (intersection.len == 0) intersection = getPresentFieldName(T_1, info_0.field_names);
-                if (intersection.len > 0) @compileError(print(
-                    "[Union Merge Failed] '{}' and '{}' has common field '{s}'.",
-                    .{ T_0, T_1, intersection },
-                ));
+                if (intersection.len > 0)
+                    @compileError(print("'{}' and '{}' has common field '{s}'.", .{ T_0, T_1, intersection }));
             }
 
             var field_types: [field_count]type = undefined;
@@ -139,21 +133,19 @@ pub fn Merge(comptime T_0: type, comptime T_1: type, comptime options: MergeOpti
         .backing_int => |backing_int| Struct: {
             const info_0 = switch (@typeInfo(T_0)) {
                 .@"struct" => |info| info,
-                else => @compileError(print("[Struct Merge Failed] '{}' is not a struct.", .{T_0})),
+                else => @compileError(print("'{}' is not a struct.", .{T_0})),
             };
             const info_1 = switch (@typeInfo(T_1)) {
                 .@"struct" => |info| info,
-                else => @compileError(print("[Struct Merge Failed] '{}' is not a struct.", .{T_1})),
+                else => @compileError(print("'{}' is not a struct.", .{T_1})),
             };
             const field_count = info_0.field_names.len + info_1.field_names.len;
 
             {
                 var intersection = getPresentFieldName(T_0, info_1.field_names);
                 if (intersection.len == 0) intersection = getPresentFieldName(T_1, info_0.field_names);
-                if (intersection.len > 0) @compileError(print(
-                    "[Struct Merge Failed] '{}' and '{}' has common field '{s}'.",
-                    .{ T_0, T_1, intersection },
-                ));
+                if (intersection.len > 0)
+                    @compileError(print("'{}' and '{}' has common field '{s}'.", .{ T_0, T_1, intersection }));
             }
 
             var field_types: [field_count]type = undefined;
