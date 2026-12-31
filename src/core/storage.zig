@@ -223,5 +223,12 @@ pub fn Tracking(comptime T: type, comptime bits: u16) type {
                 storage.raw.fields(@field(Storage.Field, name))[index] = @field(value, name);
             }
         }
+
+        pub fn swap(storage: *Self, a: Storage.Index, b: Storage.Index) void {
+            inline for (info.field_names) |name| {
+                const its = storage.raw.fields(@field(Storage.Field, name));
+                std.mem.swap(@FieldType(T, name), &its[a], &its[b]);
+            }
+        }
     };
 }
