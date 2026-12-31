@@ -19,7 +19,7 @@ pub fn Struct(comptime T: type, comptime I: type) type {
         pub const Field = std.meta.FieldEnum(T);
 
         const info = switch (@typeInfo(T)) {
-            .@"struct" => |struct_info| struct_info,
+            .@"struct" => |i| i,
             else => @compileError(print("'{}' is not a struct", .{T})),
         };
 
@@ -70,34 +70,12 @@ pub fn Struct(comptime T: type, comptime I: type) type {
             @memset(&storage.bytes, 0);
         }
 
-        pub inline fn item(storage: Self, comptime field: Field, index: Index) FieldType(field) {
-            const F = FieldType(field);
-            return if (@sizeOf(F) == 0) @as(F, undefined) else storage.items(field)[index];
-        }
-
         pub inline fn items(storage: Self, comptime field: Field) []const FieldType(field) {
             const F = FieldType(field);
             return if (@sizeOf(F) == 0) &[_]F{} else items: {
                 const ptr: [*]const F = @ptrCast(@alignCast(&storage.bytes[offsetOf(field)]));
                 break :items ptr[0..capacity];
             };
-        }
-
-        pub inline fn ptrOf(storage: *Self, comptime field: Field, index: Index) *FieldType(field) {
-            comptime assert(@sizeOf(FieldType(field)) > 0);
-            return &storage.fields(field)[index];
-        }
-
-        pub inline fn assign(storage: *Self, comptime field: Field, index: Index, value: FieldType(field)) void {
-            if (@sizeOf(FieldType(field)) > 0) storage.fields(field)[index] = value;
-        }
-
-        pub fn swap(storage: *Self, comptime field: Field, index_0: Index, index_1: Index) void {
-            const F = FieldType(field);
-            if (@sizeOf(F) > 0) {
-                const array = storage.fields(field);
-                std.mem.swap(F, &array[index_0], &array[index_1]);
-            }
         }
 
         pub inline fn fields(storage: *Self, comptime field: Field) []FieldType(field) {
@@ -111,7 +89,7 @@ pub fn Struct(comptime T: type, comptime I: type) type {
         pub fn get(storage: Self, index: Index) T {
             var result: T = undefined;
             inline for (info.field_names) |name| {
-                @field(result, name) = storage.item(@field(Field, name), index);
+                @field(result, name) = storage.items(@field(Field, name))[index];
             }
 
             return result;
@@ -119,7 +97,14 @@ pub fn Struct(comptime T: type, comptime I: type) type {
 
         pub fn set(storage: *Self, index: Index, value: T) void {
             inline for (info.field_names) |name| {
-                storage.assign(@field(Field, name), index, @field(value, name));
+                storage.fields(@field(Field, name))[index] = @field(value, name);
+            }
+        }
+
+        pub fn swap(storage: *Self, a: Index, b: Index) void {
+            inline for (info.field_names) |name| {
+                const its = storage.fields(@field(Field, name));
+                std.mem.swap(@FieldType(T, name), &its[a], &its[b]);
             }
         }
     };
@@ -135,23 +120,19 @@ pub fn Tracking(comptime T: type, comptime bits: u16) type {
             return @FieldType(T, @tagName(field));
         }
 
-        const Storage = Struct(Item, @Int(.unsigned, bits));
-        const Generation = packed struct(i8) { current: u7, active: bool };
-        const Indexer = packed struct(Index) { generation: u7, index: Storage.Index };
-        const Item = core.meta.Inject(T, .{
+        const Storage = Struct(core.meta.Inject(T, .{
             .type = i8,
             .layout = .auto,
+            .args = .{ .@"struct" = .{} },
             .name = generation_field_name,
-            .extras = .{
-                .@"struct" = .{ .attrs = .{}, .backing_int = null },
-            },
-        });
+        }), @Int(.unsigned, bits));
+        const Generation = packed struct(i8) { current: u7, active: bool };
 
         pub const Field = std.meta.FieldEnum(T);
-        pub const Index = @Int(.unsigned, bits + 7);
+        pub const Indexer = packed struct(@Int(.unsigned, bits + 7)) { generation: u7, index: Storage.Index };
 
         const info = switch (@typeInfo(T)) {
-            .@"struct" => |struct_info| struct_info,
+            .@"struct" => |i| i,
             else => @compileError(print("'{}' is not a struct", .{T})),
         };
 
@@ -166,27 +147,12 @@ pub fn Tracking(comptime T: type, comptime bits: u16) type {
             storage.raw.init();
         }
 
-        pub inline fn item(storage: Self, comptime field: Field, index: Index) !FieldType(field) {
-            const indexer: Indexer = @fromBackingInt(index);
-            return if (storage.valid(index))
-                storage.raw.item(@field(Storage.Field, @tagName(field)), indexer.index)
-            else
-                error.IndexOutOfBound;
+        pub inline fn items(storage: Self, comptime field: Field) []const FieldType(field) {
+            return storage.raw.items(@field(Storage.Field, @tagName(field)));
         }
 
-        pub inline fn ptrOf(storage: *Self, comptime field: Field, index: Index) !*FieldType(field) {
-            const indexer: Indexer = @fromBackingInt(index);
-            return if (storage.valid(index))
-                storage.raw.ptrOf(@field(Storage.Field, @tagName(field)), indexer.index)
-            else
-                error.IndexOutOfBound;
-        }
-
-        pub inline fn assign(storage: *Self, comptime field: Field, index: Index, value: FieldType(field)) !void {
-            const indexer: Indexer = @fromBackingInt(index);
-            if (!storage.valid(index)) return error.IndexOutOfBound;
-
-            storage.raw.assign(@field(Storage.Field, @tagName(field)), indexer.index, value);
+        pub inline fn fields(storage: *Self, comptime field: Field) []FieldType(field) {
+            return storage.raw.fields(@field(Storage.Field, @tagName(field)));
         }
 
         pub fn bitmap(storage: Self) @Int(.unsigned, capacity) {
@@ -195,25 +161,21 @@ pub fn Tracking(comptime T: type, comptime bits: u16) type {
             return @bitCast(vector < @as(Vec, @splat(0)));
         }
 
-        inline fn generationOf(storage: Self, index: Storage.Index) Generation {
+        inline fn getGeneration(storage: Self, index: Storage.Index) Generation {
             return @fromBackingInt(@atomicLoad(i8, &storage.raw.items(generation_field)[index], .acquire));
         }
 
-        pub inline fn active(storage: Self, index: Index) bool {
-            const indexer: Indexer = @fromBackingInt(index);
-            return storage.generationOf(indexer.index).active;
+        pub inline fn active(storage: Self, index: Storage.Index) bool {
+            return storage.getGeneration(index).active;
         }
 
-        pub fn valid(storage: Self, index: Index) bool {
-            const indexer: Indexer = @fromBackingInt(index);
-            const generation = storage.generationOf(indexer.index);
+        pub fn valid(storage: Self, indexer: Indexer) bool {
+            const generation = storage.getGeneration(indexer.index);
             return (generation.active and (generation.current == indexer.generation));
         }
 
-        pub fn activate(storage: *Self, index: Index) ?Index {
-            const indexer: Indexer = @fromBackingInt(index);
-            const ptr = storage.raw.ptrOf(generation_field, indexer.index);
-
+        pub fn activate(storage: *Self, indexer: Indexer) ?Indexer {
+            const ptr = &storage.raw.fields(generation_field)[indexer.index];
             const expected = Generation{ .active = false, .current = indexer.generation };
             const new = Generation{ .active = true, .current = indexer.generation +% 1 };
 
@@ -224,13 +186,11 @@ pub fn Tracking(comptime T: type, comptime bits: u16) type {
                 @backingInt(new),
                 .acq_rel,
                 .monotonic,
-            ) == null) @backingInt(Indexer{ .index = indexer.index, .generation = new.current }) else null;
+            ) == null) .{ .index = indexer.index, .generation = new.current } else null;
         }
 
-        pub fn deactivate(storage: *Self, index: Index) bool {
-            const indexer: Indexer = @fromBackingInt(index);
-            const ptr = storage.raw.ptrOf(generation_field, indexer.index);
-
+        pub fn deactivate(storage: *Self, indexer: Indexer) bool {
+            const ptr = &storage.raw.fields(generation_field)[indexer.index];
             const expected = Generation{ .active = true, .current = indexer.generation };
             const new = Generation{ .active = false, .current = indexer.generation };
 
@@ -244,31 +204,23 @@ pub fn Tracking(comptime T: type, comptime bits: u16) type {
             ) == null);
         }
 
-        pub fn insert(storage: *Self, index: Storage.Index, value: T) Index {
+        pub fn insert(storage: *Self, index: Storage.Index, value: T) Indexer {
+            storage.set(index, value);
+            return .{ .index = index, .generation = storage.getGeneration(index).current };
+        }
+
+        pub fn get(storage: Self, index: Storage.Index) T {
+            var result: T = undefined;
             inline for (info.field_names) |name| {
-                storage.raw.assign(@field(Storage.Field, name), index, @field(value, name));
+                @field(result, name) = storage.raw.items(@field(Storage.Field, name))[index];
             }
-            return @backingInt(Indexer{ .index = index, .generation = storage.generationOf(index).current });
+
+            return result;
         }
 
-        pub fn get(storage: Self, index: Index) !T {
-            const indexer: Indexer = @fromBackingInt(index);
-            return if (storage.valid(index)) data: {
-                var result: T = undefined;
-                inline for (info.field_names) |name| {
-                    @field(result, name) = storage.raw.item(@field(Storage.Field, name), indexer.index);
-                }
-
-                break :data result;
-            } else error.IndexOutOfBound;
-        }
-
-        pub inline fn set(storage: *Self, index: Index, value: T) !void {
-            const indexer: Indexer = @fromBackingInt(index);
-            if (!storage.valid(index)) return error.IndexOutOfBound;
-
+        pub fn set(storage: *Self, index: Storage.Index, value: T) void {
             inline for (info.field_names) |name| {
-                storage.raw.assign(@field(Storage.Field, name), indexer.index, @field(value, name));
+                storage.raw.fields(@field(Storage.Field, name))[index] = @field(value, name);
             }
         }
     };

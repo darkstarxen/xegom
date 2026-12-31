@@ -8,14 +8,20 @@ pub const InjectOptions = struct {
     type: type,
     name: []const u8,
     layout: Type.ContainerLayout,
-    extras: union(enum) {
-        @"union": struct { arg_type: ?type, attrs: Type.Union.FieldAttributes },
-        @"struct": struct { backing_int: ?type, attrs: Type.Struct.FieldAttributes },
+    args: union(enum) {
+        @"union": struct {
+            arg_type: ?type = null,
+            attrs: Type.Union.FieldAttributes = .{},
+        },
+        @"struct": struct {
+            backing_int: ?type = null,
+            attrs: Type.Struct.FieldAttributes = .{},
+        },
     },
 };
 pub fn Inject(comptime T: type, comptime options: InjectOptions) type {
-    return switch (options.extras) {
-        .@"union" => |extras| Union: {
+    return switch (options.args) {
+        .@"union" => |args| Union: {
             const info = switch (@typeInfo(T)) {
                 .@"union" => |info| info,
                 else => @compileError(print("'{}' is not an union.", .{T})),
@@ -32,7 +38,7 @@ pub fn Inject(comptime T: type, comptime options: InjectOptions) type {
 
             field_names[last_field] = options.name;
             field_types[last_field] = options.type;
-            field_attrs[last_field] = extras.attrs;
+            field_attrs[last_field] = args.attrs;
 
             @memcpy(field_names[0..info.field_names.len], info.field_names);
             @memcpy(field_types[0..info.field_types.len], info.field_types);
@@ -40,13 +46,13 @@ pub fn Inject(comptime T: type, comptime options: InjectOptions) type {
 
             break :Union @Union(
                 options.layout,
-                extras.arg_type,
+                args.arg_type,
                 &field_names,
                 &field_types,
                 &field_attrs,
             );
         },
-        .@"struct" => |extras| Struct: {
+        .@"struct" => |args| Struct: {
             const info = switch (@typeInfo(T)) {
                 .@"struct" => |info| info,
                 else => @compileError(print("'{}' is not a struct.", .{T})),
@@ -63,7 +69,7 @@ pub fn Inject(comptime T: type, comptime options: InjectOptions) type {
 
             field_names[last_field] = options.name;
             field_types[last_field] = options.type;
-            field_attrs[last_field] = extras.attrs;
+            field_attrs[last_field] = args.attrs;
 
             @memcpy(field_names[0..info.field_names.len], info.field_names);
             @memcpy(field_types[0..info.field_types.len], info.field_types);
@@ -71,7 +77,7 @@ pub fn Inject(comptime T: type, comptime options: InjectOptions) type {
 
             break :Struct @Struct(
                 options.layout,
-                extras.backing_int,
+                args.backing_int,
                 &field_names,
                 &field_types,
                 &field_attrs,
@@ -103,8 +109,8 @@ pub fn Merge(comptime T_0: type, comptime T_1: type, comptime options: MergeOpti
             const field_count = info_0.field_names.len + info_1.field_names.len;
 
             {
-                var intersection = getPresentFieldName(T_0, info_1.field_names);
-                if (intersection.len == 0) intersection = getPresentFieldName(T_1, info_0.field_names);
+                var intersection = getFirstPresentFieldName(T_0, info_1.field_names);
+                if (intersection.len == 0) intersection = getFirstPresentFieldName(T_1, info_0.field_names);
                 if (intersection.len > 0)
                     @compileError(print("'{}' and '{}' has common field '{s}'.", .{ T_0, T_1, intersection }));
             }
@@ -142,8 +148,8 @@ pub fn Merge(comptime T_0: type, comptime T_1: type, comptime options: MergeOpti
             const field_count = info_0.field_names.len + info_1.field_names.len;
 
             {
-                var intersection = getPresentFieldName(T_0, info_1.field_names);
-                if (intersection.len == 0) intersection = getPresentFieldName(T_1, info_0.field_names);
+                var intersection = getFirstPresentFieldName(T_0, info_1.field_names);
+                if (intersection.len == 0) intersection = getFirstPresentFieldName(T_1, info_0.field_names);
                 if (intersection.len > 0)
                     @compileError(print("'{}' and '{}' has common field '{s}'.", .{ T_0, T_1, intersection }));
             }
@@ -172,7 +178,7 @@ pub fn Merge(comptime T_0: type, comptime T_1: type, comptime options: MergeOpti
     };
 }
 
-pub fn getPresentFieldName(comptime T: type, comptime field_names: []const []const u8) []const u8 {
+pub fn getFirstPresentFieldName(comptime T: type, comptime field_names: []const []const u8) []const u8 {
     return for (field_names) |field_name| {
         if (@hasField(T, field_name)) break field_name;
     } else &.{};
