@@ -7,5 +7,9 @@ pub const Device = core.Device;
 pub const Instance = core.Instance;
 pub const PhysicalDevice = core.PhysicalDevice;
 
+pub const Pool = core.pool.Pool;
+pub const PoolOptions = core.pool.PoolOptions;
 pub const StructStorage = core.storage.Struct;
 pub const TrackingStorage = core.storage.Tracking;
+
+pub const DedicatedAllocator = @import("DedicatedAllocator.zig");
