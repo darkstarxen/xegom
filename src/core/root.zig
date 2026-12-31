@@ -3,6 +3,7 @@ pub const config = @import("config");
 pub const vulkan = @import("vulkan");
 
 pub const meta = @import("meta.zig");
+pub const pool = @import("pool.zig");
 pub const storage = @import("storage.zig");
 
 pub const Device = @import("Device.zig");

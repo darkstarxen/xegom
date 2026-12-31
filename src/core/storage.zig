@@ -7,6 +7,7 @@ const print = std.fmt.comptimePrint;
 pub fn Struct(comptime T: type, comptime I: type) type {
     assert(@typeInfo(I) == .int);
     assert((I != u0) and (@sizeOf(T) > 0));
+    assert(@typeInfo(I).int.signedness == .unsigned);
 
     return struct {
         const Self = @This();
