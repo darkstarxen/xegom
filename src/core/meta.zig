@@ -2,7 +2,7 @@ const std = @import("std");
 
 const Type = std.lang.Type;
 
-const assert = std.debug.assert;
+const expect = std.testing.expect;
 const print = std.fmt.comptimePrint;
 
 pub const InjectOptions = struct {
@@ -87,28 +87,28 @@ pub fn Inject(comptime T: type, comptime options: InjectOptions) type {
     };
 }
 
-comptime {
-    const Foo = struct { a: u32 };
-    const options = InjectOptions{
-        .type = u64,
-        .name = "b",
-        .layout = .auto,
-        .args = .{ .@"struct" = .{} },
-    };
+test Inject {
+    {
+        const Foo = struct { a: u32 };
+        const options = InjectOptions{
+            .type = u64,
+            .name = "b",
+            .layout = .auto,
+            .args = .{ .@"struct" = .{} },
+        };
 
-    const FooInjected = Inject(Foo, options);
-    assert(@typeInfo(FooInjected) == .@"struct");
-    assert(@hasField(FooInjected, options.name));
-    assert(@FieldType(FooInjected, options.name) == options.type);
+        const FooInjected = Inject(Foo, options);
+        try expect(@typeInfo(FooInjected) == .@"struct");
+        try expect(@hasField(FooInjected, options.name));
+        try expect(@FieldType(FooInjected, options.name) == options.type);
 
-    const info = @typeInfo(Foo).@"struct";
-    for (info.field_names, info.field_types) |name, F| {
-        assert(@hasField(FooInjected, name));
-        assert(@FieldType(FooInjected, name) == F);
+        const info = @typeInfo(Foo).@"struct";
+        inline for (info.field_names, info.field_types) |name, F| {
+            try expect(@hasField(FooInjected, name));
+            try expect(@FieldType(FooInjected, name) == F);
+        }
     }
-}
 
-comptime {
     const Foo = union { a: u32 };
     const options = InjectOptions{
         .type = u64,
@@ -118,14 +118,14 @@ comptime {
     };
 
     const FooInjected = Inject(Foo, options);
-    assert(@typeInfo(FooInjected) == .@"union");
-    assert(@hasField(FooInjected, options.name));
-    assert(@FieldType(FooInjected, options.name) == options.type);
+    try expect(@typeInfo(FooInjected) == .@"union");
+    try expect(@hasField(FooInjected, options.name));
+    try expect(@FieldType(FooInjected, options.name) == options.type);
 
     const info = @typeInfo(Foo).@"union";
-    for (info.field_names, info.field_types) |name, F| {
-        assert(@hasField(FooInjected, name));
-        assert(@FieldType(FooInjected, name) == F);
+    inline for (info.field_names, info.field_types) |name, F| {
+        try expect(@hasField(FooInjected, name));
+        try expect(@FieldType(FooInjected, name) == F);
     }
 }
 
@@ -221,30 +221,30 @@ pub fn Merge(comptime T_0: type, comptime T_1: type, comptime options: MergeOpti
     };
 }
 
-comptime {
-    const Foo = struct { a: u32 };
-    const Bar = struct { b: u64 };
+test Merge {
+    {
+        const Foo = struct { a: u32 };
+        const Bar = struct { b: u64 };
 
-    const FooBar = Merge(Foo, Bar, .{
-        .layout = .auto,
-        .backer = .{ .backing_int = null },
-    });
-    assert(@typeInfo(FooBar) == .@"struct");
+        const FooBar = Merge(Foo, Bar, .{
+            .layout = .auto,
+            .backer = .{ .backing_int = null },
+        });
+        try expect(@typeInfo(FooBar) == .@"struct");
 
-    const info_0 = @typeInfo(Foo).@"struct";
-    for (info_0.field_names, info_0.field_types) |name, F| {
-        assert(@hasField(FooBar, name));
-        assert(@FieldType(FooBar, name) == F);
+        const info_0 = @typeInfo(Foo).@"struct";
+        inline for (info_0.field_names, info_0.field_types) |name, F| {
+            try expect(@hasField(FooBar, name));
+            try expect(@FieldType(FooBar, name) == F);
+        }
+
+        const info_1 = @typeInfo(Foo).@"struct";
+        inline for (info_1.field_names, info_1.field_types) |name, F| {
+            try expect(@hasField(FooBar, name));
+            try expect(@FieldType(FooBar, name) == F);
+        }
     }
 
-    const info_1 = @typeInfo(Foo).@"struct";
-    for (info_1.field_names, info_1.field_types) |name, F| {
-        assert(@hasField(FooBar, name));
-        assert(@FieldType(FooBar, name) == F);
-    }
-}
-
-comptime {
     const Foo = union { a: u32 };
     const Bar = union { b: u64 };
 
@@ -252,18 +252,18 @@ comptime {
         .layout = .auto,
         .backer = .{ .arg_type = null },
     });
-    assert(@typeInfo(FooBar) == .@"union");
+    try expect(@typeInfo(FooBar) == .@"union");
 
     const info_0 = @typeInfo(Foo).@"union";
-    for (info_0.field_names, info_0.field_types) |name, F| {
-        assert(@hasField(FooBar, name));
-        assert(@FieldType(FooBar, name) == F);
+    inline for (info_0.field_names, info_0.field_types) |name, F| {
+        try expect(@hasField(FooBar, name));
+        try expect(@FieldType(FooBar, name) == F);
     }
 
     const info_1 = @typeInfo(Foo).@"union";
-    for (info_1.field_names, info_1.field_types) |name, F| {
-        assert(@hasField(FooBar, name));
-        assert(@FieldType(FooBar, name) == F);
+    inline for (info_1.field_names, info_1.field_types) |name, F| {
+        try expect(@hasField(FooBar, name));
+        try expect(@FieldType(FooBar, name) == F);
     }
 }
 
