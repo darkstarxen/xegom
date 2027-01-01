@@ -2,6 +2,7 @@ const core = @import("core/root.zig");
 
 pub const config = core.config;
 pub const vulkan = core.vulkan;
+pub const affinity = core.affinity;
 
 pub const Device = core.Device;
 pub const Instance = core.Instance;
@@ -14,6 +15,6 @@ pub const TrackingStorage = core.storage.Tracking;
 
 pub const DedicatedAllocator = @import("DedicatedAllocator.zig");
 
-test "all" {
+test {
     @import("std").testing.refAllDecls(@This());
 }
