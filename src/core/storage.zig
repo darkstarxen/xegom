@@ -2,6 +2,7 @@ const std = @import("std");
 const core = @import("root.zig");
 
 const assert = std.debug.assert;
+const expect = std.testing.expect;
 const print = std.fmt.comptimePrint;
 
 pub fn Struct(comptime T: type, comptime I: type) type {
@@ -109,6 +110,18 @@ pub fn Struct(comptime T: type, comptime I: type) type {
             }
         }
     };
+}
+
+test Struct {
+    const Storage = Struct(struct { size: usize, offset: usize, handle: u32 }, u6);
+    comptime assert(Storage.capacity == 64);
+
+    var storage = Storage{};
+    for (storage.items(.size), storage.items(.offset), storage.items(.handle)) |size, offset, handle| {
+        try expect(size == 0);
+        try expect(offset == 0);
+        try expect(handle == 0);
+    }
 }
 
 pub fn Tracking(comptime T: type, comptime bits: u16) type {
@@ -232,4 +245,16 @@ pub fn Tracking(comptime T: type, comptime bits: u16) type {
             }
         }
     };
+}
+
+test Tracking {
+    const Storage = Tracking(struct { size: usize, offset: usize, handle: u32 }, 6);
+    comptime assert(Storage.capacity == 64);
+
+    var storage = Storage{};
+    for (storage.items(.size), storage.items(.offset), storage.items(.handle)) |size, offset, handle| {
+        try expect(size == 0);
+        try expect(offset == 0);
+        try expect(handle == 0);
+    }
 }

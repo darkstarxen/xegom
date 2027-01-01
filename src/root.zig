@@ -13,3 +13,7 @@ pub const StructStorage = core.storage.Struct;
 pub const TrackingStorage = core.storage.Tracking;
 
 pub const DedicatedAllocator = @import("DedicatedAllocator.zig");
+
+test "all" {
+    @import("std").testing.refAllDecls(@This());
+}

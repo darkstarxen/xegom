@@ -91,8 +91,8 @@ pub fn Struct(comptime T: type, comptime options: Options) type {
                 setNext(storage, @intCast(i), indexer.optionalIndex());
             }
 
+            defer pool.free = indexer.optionalIndex();
             setNext(storage, 0, pool.free);
-            pool.free = indexer.optionalIndex();
         }
 
         pub fn items(pool: root, comptime field: Field, indexer: Indexer) []const FieldType(field) {
@@ -108,21 +108,29 @@ pub fn Struct(comptime T: type, comptime options: Options) type {
         pub fn get(pool: root, indexer: Indexer) T {
             assert(indexer.block < pool.blocks.items.len);
 
-            var result: T = undefined;
             const storage = pool.blocks.items[indexer.block];
-            inline for (info.field_names) |name| {
-                @field(result, name) = storage.items(@field(Storage.Field, name))[indexer.index];
-            }
+            return if (@hasField(T, next_field_name))
+                storage.get(indexer.index)
+            else data: {
+                var result: T = undefined;
+                inline for (info.field_names) |name| {
+                    @field(result, name) = storage.items(@field(Storage.Field, name))[indexer.index];
+                }
 
-            return result;
+                break :data result;
+            };
         }
 
-        pub fn set(pool: root, indexer: Indexer, value: T) !void {
+        pub fn set(pool: root, indexer: Indexer, value: T) void {
             assert(indexer.block < pool.blocks.items.len);
 
             const storage = pool.blocks.items[indexer.block];
-            inline for (info.field_names) |name| {
-                storage.fields(@field(Storage.Field, name))[indexer.index] = @field(value, name);
+            if (@hasField(T, next_field_name))
+                storage.set(indexer.index, value)
+            else {
+                inline for (info.field_names) |name| {
+                    storage.fields(@field(Storage.Field, name))[indexer.index] = @field(value, name);
+                }
             }
         }
 
@@ -152,8 +160,12 @@ pub fn Struct(comptime T: type, comptime options: Options) type {
             const storage = pool.blocks.items[indexer.block];
 
             pool.free = getNext(storage, indexer.index);
-            inline for (info.field_names) |name| {
-                storage.fields(@field(Storage.Field, name))[indexer.index] = @field(value, name);
+            if (@hasField(T, next_field_name))
+                storage.set(indexer.index, value)
+            else {
+                inline for (info.field_names) |name| {
+                    storage.fields(@field(Storage.Field, name))[indexer.index] = @field(value, name);
+                }
             }
 
             return indexer;
@@ -162,29 +174,32 @@ pub fn Struct(comptime T: type, comptime options: Options) type {
         pub fn remove(pool: *root, indexer: Indexer) void {
             assert(indexer.block < pool.blocks.items.len);
 
-            const storage = pool.blocks.items[indexer.block];
-            setNext(storage, indexer.index, pool.free);
-            pool.free = indexer.optionalIndex();
+            defer pool.free = indexer.optionalIndex();
+            setNext(pool.blocks.items[indexer.block], indexer.index, pool.free);
         }
 
         pub fn pop(pool: *root, indexer: Indexer) T {
             assert(indexer.block < pool.blocks.items.len);
 
-            var result: T = undefined;
+            defer pool.free = indexer.optionalIndex();
             const storage = pool.blocks.items[indexer.block];
-            inline for (info.field_names) |name| {
-                @field(result, name) = storage.items(@field(Storage.Field, name))[indexer.index];
-            }
+            defer setNext(storage, indexer.index, pool.free);
 
-            setNext(storage, indexer.index, pool.free);
-            pool.free = indexer.optionalIndex();
+            return if (@hasField(T, next_field_name))
+                storage.get(indexer.index)
+            else data: {
+                var result: T = undefined;
+                inline for (info.field_names) |name| {
+                    @field(result, name) = storage.items(@field(Storage.Field, name))[indexer.index];
+                }
 
-            return result;
+                break :data result;
+            };
         }
     };
 }
 
-pub const PoolOptions = struct { bits: u16 };
+pub const PoolOptions = Options;
 pub fn Pool(comptime T: type, comptime options: PoolOptions) type {
     assert((options.bits < 25) and (@sizeOf(T) > 0));
 

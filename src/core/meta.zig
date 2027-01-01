@@ -2,6 +2,7 @@ const std = @import("std");
 
 const Type = std.lang.Type;
 
+const assert = std.debug.assert;
 const print = std.fmt.comptimePrint;
 
 pub const InjectOptions = struct {
@@ -84,6 +85,48 @@ pub fn Inject(comptime T: type, comptime options: InjectOptions) type {
             );
         },
     };
+}
+
+comptime {
+    const Foo = struct { a: u32 };
+    const options = InjectOptions{
+        .type = u64,
+        .name = "b",
+        .layout = .auto,
+        .args = .{ .@"struct" = .{} },
+    };
+
+    const FooInjected = Inject(Foo, options);
+    assert(@typeInfo(FooInjected) == .@"struct");
+    assert(@hasField(FooInjected, options.name));
+    assert(@FieldType(FooInjected, options.name) == options.type);
+
+    const info = @typeInfo(Foo).@"struct";
+    for (info.field_names, info.field_types) |name, F| {
+        assert(@hasField(FooInjected, name));
+        assert(@FieldType(FooInjected, name) == F);
+    }
+}
+
+comptime {
+    const Foo = union { a: u32 };
+    const options = InjectOptions{
+        .type = u64,
+        .name = "b",
+        .layout = .auto,
+        .args = .{ .@"union" = .{} },
+    };
+
+    const FooInjected = Inject(Foo, options);
+    assert(@typeInfo(FooInjected) == .@"union");
+    assert(@hasField(FooInjected, options.name));
+    assert(@FieldType(FooInjected, options.name) == options.type);
+
+    const info = @typeInfo(Foo).@"union";
+    for (info.field_names, info.field_types) |name, F| {
+        assert(@hasField(FooInjected, name));
+        assert(@FieldType(FooInjected, name) == F);
+    }
 }
 
 pub const MergeOptions = struct {
@@ -178,8 +221,54 @@ pub fn Merge(comptime T_0: type, comptime T_1: type, comptime options: MergeOpti
     };
 }
 
+comptime {
+    const Foo = struct { a: u32 };
+    const Bar = struct { b: u64 };
+
+    const FooBar = Merge(Foo, Bar, .{
+        .layout = .auto,
+        .backer = .{ .backing_int = null },
+    });
+    assert(@typeInfo(FooBar) == .@"struct");
+
+    const info_0 = @typeInfo(Foo).@"struct";
+    for (info_0.field_names, info_0.field_types) |name, F| {
+        assert(@hasField(FooBar, name));
+        assert(@FieldType(FooBar, name) == F);
+    }
+
+    const info_1 = @typeInfo(Foo).@"struct";
+    for (info_1.field_names, info_1.field_types) |name, F| {
+        assert(@hasField(FooBar, name));
+        assert(@FieldType(FooBar, name) == F);
+    }
+}
+
+comptime {
+    const Foo = union { a: u32 };
+    const Bar = union { b: u64 };
+
+    const FooBar = Merge(Foo, Bar, .{
+        .layout = .auto,
+        .backer = .{ .arg_type = null },
+    });
+    assert(@typeInfo(FooBar) == .@"union");
+
+    const info_0 = @typeInfo(Foo).@"union";
+    for (info_0.field_names, info_0.field_types) |name, F| {
+        assert(@hasField(FooBar, name));
+        assert(@FieldType(FooBar, name) == F);
+    }
+
+    const info_1 = @typeInfo(Foo).@"union";
+    for (info_1.field_names, info_1.field_types) |name, F| {
+        assert(@hasField(FooBar, name));
+        assert(@FieldType(FooBar, name) == F);
+    }
+}
+
 pub fn getFirstPresentFieldName(comptime T: type, comptime field_names: []const []const u8) []const u8 {
-    return for (field_names) |field_name| {
-        if (@hasField(T, field_name)) break field_name;
+    return for (field_names) |name| {
+        if (@hasField(T, name)) break name;
     } else &.{};
 }

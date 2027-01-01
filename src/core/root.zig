@@ -9,3 +9,7 @@ pub const storage = @import("storage.zig");
 pub const Device = @import("Device.zig");
 pub const Instance = @import("Instance.zig");
 pub const PhysicalDevice = @import("PhysicalDevice.zig");
+
+test "all" {
+    @import("std").testing.refAllDecls(@This());
+}
