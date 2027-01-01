@@ -13,6 +13,14 @@
             .url = "git+https://github.com/KhronosGroup/Vulkan-Headers#73814d006638aa00bd553215b054f0f02e457e22",
             .hash = "N-V-__8AAFOXiQJm2niapwlfcDuQxKKSbS6BJkr-Yud5uZGS",
         },
+        .zglfw = .{
+            .url = "git+https://github.com/zig-gamedev/zglfw.git#2450fe3c4140091287c79cb41e4a8020af73d896",
+            .hash = "zglfw-0.10.0-dev-zgVDNHC7IQAbvGj5whD2Cp5TMmo5G2C9gNYaF-y-EDZ3",
+        },
+        .math = .{
+            .url = "git+https://github.com/darkstarxen/math.git#1ae642d2e1e4b684c2029ca3a17b61c4fa27167a",
+            .hash = "math-1.0.1-qv4O3PdoAACFuJvDjxThO5qXWfqcntaiNFmJQ6HgvD48",
+        },
     },
 
     .paths = .{
