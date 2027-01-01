@@ -127,11 +127,18 @@ pub fn Struct(comptime T: type, comptime options: Options) type {
         }
 
         inline fn getNext(storage: *Storage, index: Storage.Index) OptionalIndex {
-            return getNextPtr(storage, index).*;
+            return if (!@hasField(T, next_field_name))
+                storage.items(next_field)[index]
+            else
+                getNextPtr(storage, index).*;
         }
 
         inline fn setNext(storage: *Storage, index: Storage.Index, next: OptionalIndex) void {
-            getNextPtr(storage, index).* = next;
+            if (!@hasField(T, next_field_name)) {
+                storage.fields(next_field)[index] = next;
+            } else {
+                getNextPtr(storage, index).* = next;
+            }
         }
 
         inline fn getNextPtr(storage: *Storage, index: Storage.Index) *OptionalIndex {
